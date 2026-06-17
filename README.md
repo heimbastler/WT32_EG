@@ -52,6 +52,43 @@ Nach dem Flashen:
 
 ---
 
+## ✨ Features
+
+### 🌐 HTTP-Trigger (Relais-Steuerung via URL)
+**Erstelle eigene Endpunkte um Relais per HTTP-Aufruf zu schalten:**
+
+1. **Web-Interface:** `http://IP-ADRESSE/http`
+2. **Trigger konfigurieren:**
+   - Endpoint-Name (z.B. `garage`)
+   - Relais-Nummer (R16-R23)
+   - Dauer in Millisekunden (z.B. `5000` = 5 Sekunden)
+3. **Aufruf:** `http://IP-ADRESSE/trigger/garage`
+
+**Beispiele:**
+```
+/trigger/garage      → R19 für 15 Sekunden (Garagentor)
+/trigger/klingel     → R16 für 3 Sekunden (Türöffner)
+/trigger/licht       → R20 für 60 Sekunden (Beleuchtung)
+```
+
+**Features:**
+- ✅ Max. 5 Trigger konfigurierbar
+- ✅ Automatisches OFF nach Timer-Ablauf
+- ✅ Persistente Speicherung (überlebt Neustart)
+- ✅ Löschen-Funktion im Web-Interface
+
+### 🎵 DY-HV8F MP3-Player
+- **GPIO14** (RX ← TX vom Modul)
+- **GPIO15** (TX → RX vom Modul)
+- 28 MP3-Tracks über Web-Interface abspielbar
+
+### ⏰ NTP Zeitsynchronisation
+- Berlin Zeitzone (GMT+1, DST+1)
+- NTP Server: `pool.ntp.org`
+- Timer für zeitgesteuerte Relais-Schaltung (in Entwicklung)
+
+---
+
 ## ⚙️ Hardware
 
 ### 🖥️ Hauptcontroller: WT32-ETH01 (ESP32)

@@ -54,6 +54,9 @@ void handleTime();
 void handleHTTP();
 void handleSound();
 void handleSaveName();
+void handleSaveHTTP();
+void handleDeleteHTTP();
+void handleTrigger();
 void handleRestart();
 String getHTMLHeader(String activeTab);
 String getHTMLFooter();
@@ -105,6 +108,26 @@ String relayNames[8] = {
   "Relais 23"   // R23, idx 7
 };
 
+// ---------- HTTP Trigger Konfiguration ----------
+struct HTTPTrigger {
+  String endpoint;
+  int relayNum;      // 16-23 für R16-R23
+  unsigned long duration; // in Millisekunden
+  bool active;
+};
+
+#define MAX_HTTP_TRIGGERS 5
+HTTPTrigger httpTriggers[MAX_HTTP_TRIGGERS];
+
+// Timer für temporäres Relais-Schalten
+struct RelayTimer {
+  bool active;
+  unsigned long startTime;
+  unsigned long duration;
+  int relayIdx;
+};
+RelayTimer activeTimer = {false, 0, 0, 0};
+
 #ifdef MQTT_ENABLED
 // ---------- MQTT Setup ----------
 WiFiClient ethClient;
@@ -155,6 +178,24 @@ void setup() {
     String savedName = preferences.getString(key.c_str(), "");
     if (savedName.length() > 0) {
       relayNames[i] = savedName;
+    }
+  }
+  
+  // HTTP-Trigger aus NVS laden
+  for (int i = 0; i < MAX_HTTP_TRIGGERS; i++) {
+    String key = "http_" + String(i);
+    String savedTrigger = preferences.getString(key.c_str(), "");
+    if (savedTrigger.length() > 0) {
+      // Format: endpoint,relayNum,duration
+      int comma1 = savedTrigger.indexOf(',');
+      int comma2 = savedTrigger.lastIndexOf(',');
+      if (comma1 > 0 && comma2 > comma1) {
+        httpTriggers[i].endpoint = savedTrigger.substring(0, comma1);
+        httpTriggers[i].relayNum = savedTrigger.substring(comma1 + 1, comma2).toInt();
+        httpTriggers[i].duration = savedTrigger.substring(comma2 + 1).toInt();
+        httpTriggers[i].active = true;
+        Serial.println("💾 HTTP-Trigger geladen: /trigger/" + httpTriggers[i].endpoint + " -> R" + String(httpTriggers[i].relayNum));
+      }
     }
   }
   
@@ -251,12 +292,23 @@ void setup() {
   server.on("/http", handleHTTP);
   server.on("/sound", handleSound);
   server.on("/savename", handleSaveName);
+  server.on("/savehttp", handleSaveHTTP);
+  server.on("/deletehttp", handleDeleteHTTP);
   server.on("/restart", handleRestart);
   
 #ifdef MQTT_ENABLED
   server.on("/mqtt", handleMQTT);
   server.on("/savemqtt", handleSaveMQTT);
 #endif
+
+  // Dynamische HTTP-Trigger-Routen registrieren
+  for (int i = 0; i < MAX_HTTP_TRIGGERS; i++) {
+    if (httpTriggers[i].active) {
+      String route = "/trigger/" + httpTriggers[i].endpoint;
+      server.on(route, HTTP_GET, handleTrigger);
+      Serial.println("🌐 Route registriert: " + route);
+    }
+  }
   
   server.begin();
   Serial.println("✅ Webserver gestartet auf Port 80");
@@ -283,6 +335,16 @@ void loop() {
     mqttClient.loop();
   }
 #endif
+
+  // HTTP-Trigger Timer prüfen
+  if (activeTimer.active) {
+    if (millis() - activeTimer.startTime >= activeTimer.duration) {
+      // Relais ausschalten
+      setRelay(activeTimer.relayIdx, false);
+      Serial.println("⏱️ Timer abgelaufen: R" + String(activeTimer.relayIdx + 16) + " ausgeschaltet");
+      activeTimer.active = false;
+    }
+  }
   
   delay(10);
 }
@@ -564,11 +626,104 @@ void handleTime() {
 void handleHTTP() {
   String html = getHTMLHeader("http");
   
-  html += "<h3>🌐 HTTP Trigger</h3>";
+  html += "<h3>🌐 HTTP Trigger - Relais Steuerung</h3>";
   html += "<div class='card'>";
-  html += "<p style='color:#aaa;'>Feature in Entwicklung...</p>";
-  html += "<p>Hier können HTTP-Aufrufe konfiguriert werden um Relais oder Sound zu triggern.</p>";
+  html += "<p style='color:#1fa3ec;'><b>ℹ️ Info:</b> Erstelle Endpunkte um Relais per HTTP-Aufruf zu schalten.</p>";
+  html += "<p style='font-size:0.9em;color:#aaa;'>Beispiel: <code>/trigger/mein-endpunkt</code> schaltet Relais für definierte Zeit.</p>";
   html += "</div>";
+  
+  // Formular zum Hinzufügen neuer Trigger
+  html += "<h4>➕ Neuen HTTP-Trigger erstellen</h4>";
+  html += "<div class='card'>";
+  html += "<form id='httpForm'>";
+  html += "<table style='width:100%;'>";
+  html += "<tr>";
+  html += "<td style='width:30%;'><b>Endpoint-Name:</b></td>";
+  html += "<td><input type='text' id='endpoint' name='endpoint' placeholder='z.B. garage' style='width:100%;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;' required></td>";
+  html += "</tr>";
+  html += "<tr><td colspan='2' style='padding:5px;font-size:0.85em;color:#888;'>Wird aufgerufen als: /trigger/<i>endpoint-name</i></td></tr>";
+  html += "<tr>";
+  html += "<td><b>Relais-Nummer:</b></td>";
+  html += "<td><input type='text' id='relay' name='relay' placeholder='z.B. R19 oder r19' style='width:100%;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;text-transform:uppercase;' pattern='[rR]?(1[6-9]|2[0-3])' required></td>";
+  html += "</tr>";
+  html += "<tr><td colspan='2' style='padding:5px;font-size:0.85em;color:#888;'>Verfügbare Relais: R16 bis R23</td></tr>";
+  html += "<tr>";
+  html += "<td><b>Dauer (Millisekunden):</b></td>";
+  html += "<td><input type='number' id='duration' name='duration' placeholder='z.B. 5000 = 5 Sekunden' min='100' max='600000' style='width:100%;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;' required></td>";
+  html += "</tr>";
+  html += "<tr><td colspan='2' style='padding:5px;font-size:0.85em;color:#888;'>Relais wird ON geschaltet, dann nach Ablauf wieder OFF</td></tr>";
+  html += "<tr>";
+  html += "<td colspan='2' style='text-align:center;padding-top:15px;'>";
+  html += "<button type='submit' class='btn btn-on' style='padding:10px 30px;'>Speichern</button>";
+  html += "</td>";
+  html += "</tr>";
+  html += "</table>";
+  html += "</form>";
+  html += "</div>";
+  
+  // Bestehende Trigger anzeigen
+  html += "<h4>📋 Konfigurierte HTTP-Trigger</h4>";
+  html += "<div class='card'>";
+  html += "<table style='width:100%;'>";
+  html += "<tr style='border-bottom:2px solid #4e5361;'><th>Endpoint</th><th>Relais</th><th>Dauer (ms)</th><th>URL</th><th>Aktion</th></tr>";
+  
+  bool hasActive = false;
+  for (int i = 0; i < MAX_HTTP_TRIGGERS; i++) {
+    if (httpTriggers[i].active) {
+      hasActive = true;
+      html += "<tr>";
+      html += "<td><code>/trigger/" + httpTriggers[i].endpoint + "</code></td>";
+      html += "<td><b>R" + String(httpTriggers[i].relayNum) + "</b></td>";
+      html += "<td>" + String(httpTriggers[i].duration) + " ms</td>";
+      html += "<td><a href='/trigger/" + httpTriggers[i].endpoint + "' target='_blank' style='color:#1fa3ec;'>Testen</a></td>";
+      html += "<td><button onclick='deleteTrigger(" + String(i) + ")' class='btn btn-off' style='padding:5px 15px;font-size:0.85em;'>🗑️ Löschen</button></td>";
+      html += "</tr>";
+    }
+  }
+  
+  if (!hasActive) {
+    html += "<tr><td colspan='5' style='text-align:center;color:#888;padding:20px;'>Keine HTTP-Trigger konfiguriert</td></tr>";
+  }
+  
+  html += "</table>";
+  html += "</div>";
+  
+  // JavaScript für AJAX Submit und Löschen
+  html += "<script>";
+  html += "document.getElementById('httpForm').addEventListener('submit', function(e) {";
+  html += "  e.preventDefault();";
+  html += "  var endpoint = document.getElementById('endpoint').value;";
+  html += "  var relay = document.getElementById('relay').value.toUpperCase().replace('R','');";
+  html += "  var duration = document.getElementById('duration').value;";
+  html += "  var xhr = new XMLHttpRequest();";
+  html += "  xhr.open('POST', '/savehttp', true);";
+  html += "  xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');";
+  html += "  xhr.onload = function() {";
+  html += "    if (xhr.status === 200) {";
+  html += "      alert('✅ HTTP-Trigger gespeichert!');";
+  html += "      location.reload();";
+  html += "    } else {";
+  html += "      alert('❌ Fehler beim Speichern: ' + xhr.responseText);";
+  html += "    }";
+  html += "  };";
+  html += "  xhr.send('endpoint=' + encodeURIComponent(endpoint) + '&relay=' + relay + '&duration=' + duration);";
+  html += "});";
+  html += "function deleteTrigger(id) {";
+  html += "  if (!confirm('Trigger wirklich löschen?')) return;";
+  html += "  var xhr = new XMLHttpRequest();";
+  html += "  xhr.open('POST', '/deletehttp', true);";
+  html += "  xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');";
+  html += "  xhr.onload = function() {";
+  html += "    if (xhr.status === 200) {";
+  html += "      alert('✅ Trigger gelöscht!');";
+  html += "      location.reload();";
+  html += "    } else {";
+  html += "      alert('❌ Fehler beim Löschen');";
+  html += "    }";
+  html += "  };";
+  html += "  xhr.send('id=' + id);";
+  html += "}";
+  html += "</script>";
   
   html += getHTMLFooter();
   server.send(200, "text/html; charset=UTF-8", html);
@@ -608,6 +763,127 @@ void handleRestart() {
   
   delay(1000);
   ESP.restart();
+}
+
+void handleSaveHTTP() {
+  if (server.hasArg("endpoint") && server.hasArg("relay") && server.hasArg("duration")) {
+    String endpoint = server.arg("endpoint");
+    int relayNum = server.arg("relay").toInt();
+    unsigned long duration = server.arg("duration").toInt();
+    
+    // Validierung
+    if (endpoint.length() == 0 || relayNum < 16 || relayNum > 23 || duration < 100) {
+      server.send(400, "text/plain", "Ungültige Parameter");
+      return;
+    }
+    
+    // Endpoint darf keine Sonderzeichen außer - und _ enthalten
+    for (unsigned int i = 0; i < endpoint.length(); i++) {
+      char c = endpoint.charAt(i);
+      if (!isAlphaNumeric(c) && c != '-' && c != '_') {
+        server.send(400, "text/plain", "Endpoint darf nur Buchstaben, Zahlen, - und _ enthalten");
+        return;
+      }
+    }
+    
+    // Freien Slot finden
+    int freeSlot = -1;
+    for (int i = 0; i < MAX_HTTP_TRIGGERS; i++) {
+      if (!httpTriggers[i].active) {
+        freeSlot = i;
+        break;
+      }
+    }
+    
+    if (freeSlot == -1) {
+      server.send(400, "text/plain", "Maximale Anzahl Trigger erreicht (5)");
+      return;
+    }
+    
+    // Speichern
+    httpTriggers[freeSlot].endpoint = endpoint;
+    httpTriggers[freeSlot].relayNum = relayNum;
+    httpTriggers[freeSlot].duration = duration;
+    httpTriggers[freeSlot].active = true;
+    
+    // In Preferences speichern
+    String key = "http_" + String(freeSlot);
+    String value = endpoint + "," + String(relayNum) + "," + String(duration);
+    preferences.putString(key.c_str(), value);
+    
+    // Route dynamisch registrieren
+    String route = "/trigger/" + endpoint;
+    server.on(route, HTTP_GET, handleTrigger);
+    
+    Serial.println("✅ HTTP-Trigger gespeichert: " + route + " -> R" + String(relayNum) + " für " + String(duration) + "ms");
+    
+    server.send(200, "text/plain", "Gespeichert");
+  } else {
+    server.send(400, "text/plain", "Fehlende Parameter");
+  }
+}
+
+void handleDeleteHTTP() {
+  if (server.hasArg("id")) {
+    int id = server.arg("id").toInt();
+    
+    // Validierung
+    if (id < 0 || id >= MAX_HTTP_TRIGGERS || !httpTriggers[id].active) {
+      server.send(400, "text/plain", "Ungültige ID");
+      return;
+    }
+    
+    // Trigger deaktivieren
+    String deletedEndpoint = httpTriggers[id].endpoint;
+    httpTriggers[id].active = false;
+    httpTriggers[id].endpoint = "";
+    httpTriggers[id].relayNum = 0;
+    httpTriggers[id].duration = 0;
+    
+    // Aus Preferences löschen
+    String key = "http_" + String(id);
+    preferences.remove(key.c_str());
+    
+    Serial.println("🗑️ HTTP-Trigger gelöscht: /trigger/" + deletedEndpoint);
+    
+    server.send(200, "text/plain", "Gelöscht");
+  } else {
+    server.send(400, "text/plain", "Fehlende ID");
+  }
+}
+
+
+void handleTrigger() {
+  String uri = server.uri();
+  String endpoint = uri.substring(9); // "/trigger/" entfernen
+  
+  // Passenden Trigger finden
+  for (int i = 0; i < MAX_HTTP_TRIGGERS; i++) {
+    if (httpTriggers[i].active && httpTriggers[i].endpoint == endpoint) {
+      int relayIdx = httpTriggers[i].relayNum - 16; // R16-R23 -> Index 0-7
+      
+      if (relayIdx < 0 || relayIdx >= 8) {
+        server.send(400, "text/plain", "Ungültige Relais-Nummer");
+        return;
+      }
+      
+      // Relais einschalten
+      setRelay(relayIdx, true);
+      
+      // Timer setzen für automatisches Ausschalten
+      activeTimer.active = true;
+      activeTimer.startTime = millis();
+      activeTimer.duration = httpTriggers[i].duration;
+      activeTimer.relayIdx = relayIdx;
+      
+      Serial.println("🎯 HTTP-Trigger ausgelöst: " + endpoint + " -> R" + String(httpTriggers[i].relayNum) + " für " + String(httpTriggers[i].duration) + "ms");
+      
+      server.send(200, "text/plain", "OK: R" + String(httpTriggers[i].relayNum) + " eingeschaltet für " + String(httpTriggers[i].duration) + "ms");
+      return;
+    }
+  }
+  
+  server.send(404, "text/plain", "Trigger nicht gefunden");
 }
 
 #ifdef MQTT_ENABLED
