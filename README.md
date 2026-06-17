@@ -54,15 +54,16 @@ Nach dem Flashen:
 
 ## ✨ Features
 
-### 🌐 HTTP-Trigger (Relais-Steuerung via URL)
-**Erstelle eigene Endpunkte um Relais per HTTP-Aufruf zu schalten:**
+### 🌐 HTTP-Trigger
+**Erstelle eigene Endpunkte um Relais oder Sounds per HTTP-Aufruf zu triggern:**
 
-1. **Web-Interface:** `http://IP-ADRESSE/http`
-2. **Trigger konfigurieren:**
-   - Endpoint-Name (z.B. `garage`)
-   - Relais-Nummer (R16-R23)
-   - Dauer in Millisekunden (z.B. `5000` = 5 Sekunden)
-3. **Aufruf:** `http://IP-ADRESSE/trigger/garage`
+**Web-Interface:** `http://IP-ADRESSE/http`
+
+#### 🔌 Relais-Trigger
+- Endpoint-Name (z.B. `garage`)
+- Relais-Nummer (R16-R23)
+- Dauer in Millisekunden (z.B. `5000` = 5 Sekunden)
+- **Aufruf:** `http://IP-ADRESSE/trigger/garage`
 
 **Beispiele:**
 ```
@@ -71,16 +72,29 @@ Nach dem Flashen:
 /trigger/licht       → R20 für 60 Sekunden (Beleuchtung)
 ```
 
+#### 🔊 Sound-Trigger
+- Endpoint-Name (z.B. `klingel`)
+- Sound-Nummer (0001-0028)
+- **Aufruf:** `http://IP-ADRESSE/triggersound/klingel`
+
+**Beispiele:**
+```
+/triggersound/r2d2       → Spielt Sound 0001 (R2D2)
+/triggersound/doorbell   → Spielt Sound 0020 (School Bell)
+/triggersound/starwars   → Spielt Sound 0018 (Main Title)
+```
+
 **Features:**
-- ✅ Max. 5 Trigger konfigurierbar
-- ✅ Automatisches OFF nach Timer-Ablauf
+- ✅ Je 5 Relais- und Sound-Trigger konfigurierbar
+- ✅ Automatisches OFF nach Timer-Ablauf (Relais)
 - ✅ Persistente Speicherung (überlebt Neustart)
-- ✅ Löschen-Funktion im Web-Interface
+- ✅ Lösch-Funktion im Web-Interface
 
 ### 🎵 DY-HV8F MP3-Player
-- **GPIO14** (RX ← TX vom Modul)
-- **GPIO15** (TX → RX vom Modul)
-- 28 MP3-Tracks über Web-Interface abspielbar
+- **GPIO14** (RX ← TX vom Modul), **GPIO15** (TX → RX vom Modul)
+- **28 MP3-Tracks** über Web-Interface abspielbar
+- **Tab Sound:** Direkte Wiedergabe aller Tracks
+- **Tab HTTP:** Sound-Trigger per URL-Aufruf
 
 ### ⏰ NTP Zeitsynchronisation
 - Berlin Zeitzone (GMT+1, DST+1)

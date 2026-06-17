@@ -53,10 +53,14 @@ void handleInfo();
 void handleTime();
 void handleHTTP();
 void handleSound();
+void handlePlaySound();
 void handleSaveName();
 void handleSaveHTTP();
+void handleSaveHTTPSound();
 void handleDeleteHTTP();
+void handleDeleteHTTPSound();
 void handleTrigger();
+void handleTriggerSound();
 void handleRestart();
 String getHTMLHeader(String activeTab);
 String getHTMLFooter();
@@ -118,6 +122,16 @@ struct HTTPTrigger {
 
 #define MAX_HTTP_TRIGGERS 5
 HTTPTrigger httpTriggers[MAX_HTTP_TRIGGERS];
+
+// ---------- HTTP Sound Trigger Konfiguration ----------
+struct HTTPSoundTrigger {
+  String endpoint;
+  int soundNum;      // 1-28 für Sound 0001-0028
+  bool active;
+};
+
+#define MAX_SOUND_TRIGGERS 5
+HTTPSoundTrigger soundTriggers[MAX_SOUND_TRIGGERS];
 
 // Timer für temporäres Relais-Schalten
 struct RelayTimer {
@@ -195,6 +209,22 @@ void setup() {
         httpTriggers[i].duration = savedTrigger.substring(comma2 + 1).toInt();
         httpTriggers[i].active = true;
         Serial.println("💾 HTTP-Trigger geladen: /trigger/" + httpTriggers[i].endpoint + " -> R" + String(httpTriggers[i].relayNum));
+      }
+    }
+  }
+  
+  // HTTP Sound-Trigger aus NVS laden
+  for (int i = 0; i < MAX_SOUND_TRIGGERS; i++) {
+    String key = "sound_" + String(i);
+    String savedTrigger = preferences.getString(key.c_str(), "");
+    if (savedTrigger.length() > 0) {
+      // Format: endpoint,soundNum
+      int comma = savedTrigger.indexOf(',');
+      if (comma > 0) {
+        soundTriggers[i].endpoint = savedTrigger.substring(0, comma);
+        soundTriggers[i].soundNum = savedTrigger.substring(comma + 1).toInt();
+        soundTriggers[i].active = true;
+        Serial.println("💾 Sound-Trigger geladen: /triggersound/" + soundTriggers[i].endpoint + " -> Sound " + String(soundTriggers[i].soundNum));
       }
     }
   }
@@ -291,9 +321,12 @@ void setup() {
   server.on("/time", handleTime);
   server.on("/http", handleHTTP);
   server.on("/sound", handleSound);
+  server.on("/playsound", handlePlaySound);
   server.on("/savename", handleSaveName);
   server.on("/savehttp", handleSaveHTTP);
+  server.on("/savehttpsound", handleSaveHTTPSound);
   server.on("/deletehttp", handleDeleteHTTP);
+  server.on("/deletehttpsound", handleDeleteHTTPSound);
   server.on("/restart", handleRestart);
   
 #ifdef MQTT_ENABLED
@@ -307,6 +340,15 @@ void setup() {
       String route = "/trigger/" + httpTriggers[i].endpoint;
       server.on(route, HTTP_GET, handleTrigger);
       Serial.println("🌐 Route registriert: " + route);
+    }
+  }
+  
+  // Dynamische Sound-Trigger-Routen registrieren
+  for (int i = 0; i < MAX_SOUND_TRIGGERS; i++) {
+    if (soundTriggers[i].active) {
+      String route = "/triggersound/" + soundTriggers[i].endpoint;
+      server.on(route, HTTP_GET, handleTriggerSound);
+      Serial.println("🌐 Sound-Route registriert: " + route);
     }
   }
   
@@ -626,14 +668,16 @@ void handleTime() {
 void handleHTTP() {
   String html = getHTMLHeader("http");
   
-  html += "<h3>🌐 HTTP Trigger - Relais Steuerung</h3>";
+  html += "<h3>🌐 HTTP Trigger</h3>";
   html += "<div class='card'>";
-  html += "<p style='color:#1fa3ec;'><b>ℹ️ Info:</b> Erstelle Endpunkte um Relais per HTTP-Aufruf zu schalten.</p>";
-  html += "<p style='font-size:0.9em;color:#aaa;'>Beispiel: <code>/trigger/mein-endpunkt</code> schaltet Relais für definierte Zeit.</p>";
+  html += "<p style='color:#1fa3ec;'><b>ℹ️ Info:</b> Erstelle Endpunkte um Relais oder Sounds per HTTP-Aufruf zu schalten.</p>";
   html += "</div>";
   
-  // Formular zum Hinzufügen neuer Trigger
-  html += "<h4>➕ Neuen HTTP-Trigger erstellen</h4>";
+  // ==================== RELAIS TRIGGER ====================
+  html += "<h3 style='margin-top:25px;'>🔌 Relais Trigger</h3>";
+  
+  // Formular zum Hinzufügen neuer Relais-Trigger
+  html += "<h4>➕ Neuen Relais-Trigger erstellen</h4>";
   html += "<div class='card'>";
   html += "<form id='httpForm'>";
   html += "<table style='width:100%;'>";
@@ -661,8 +705,8 @@ void handleHTTP() {
   html += "</form>";
   html += "</div>";
   
-  // Bestehende Trigger anzeigen
-  html += "<h4>📋 Konfigurierte HTTP-Trigger</h4>";
+  // Bestehende Relais-Trigger anzeigen
+  html += "<h4>📋 Konfigurierte Relais-Trigger</h4>";
   html += "<div class='card'>";
   html += "<table style='width:100%;'>";
   html += "<tr style='border-bottom:2px solid #4e5361;'><th>Endpoint</th><th>Relais</th><th>Dauer (ms)</th><th>URL</th><th>Aktion</th></tr>";
@@ -682,7 +726,62 @@ void handleHTTP() {
   }
   
   if (!hasActive) {
-    html += "<tr><td colspan='5' style='text-align:center;color:#888;padding:20px;'>Keine HTTP-Trigger konfiguriert</td></tr>";
+    html += "<tr><td colspan='5' style='text-align:center;color:#888;padding:20px;'>Keine Relais-Trigger konfiguriert</td></tr>";
+  }
+  
+  html += "</table>";
+  html += "</div>";
+  
+  // ==================== SOUND TRIGGER ====================
+  html += "<h3 style='margin-top:35px;'>🔊 Sound Trigger</h3>";
+  
+  // Formular zum Hinzufügen neuer Sound-Trigger
+  html += "<h4>➕ Neuen Sound-Trigger erstellen</h4>";
+  html += "<div class='card'>";
+  html += "<form id='soundForm'>";
+  html += "<table style='width:100%;'>";
+  html += "<tr>";
+  html += "<td style='width:30%;'><b>Endpoint-Name:</b></td>";
+  html += "<td><input type='text' id='sound_endpoint' name='sound_endpoint' placeholder='z.B. klingel' style='width:100%;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;' required></td>";
+  html += "</tr>";
+  html += "<tr><td colspan='2' style='padding:5px;font-size:0.85em;color:#888;'>Wird aufgerufen als: /triggersound/<i>endpoint-name</i></td></tr>";
+  html += "<tr>";
+  html += "<td><b>Sound-Nummer:</b></td>";
+  html += "<td><input type='text' id='sound_num' name='sound_num' placeholder='z.B. 0001 oder 0022' style='width:100%;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;' pattern='0{0,3}(0*[1-9]|[12][0-9]|28)' required></td>";
+  html += "</tr>";
+  html += "<tr><td colspan='2' style='padding:5px;font-size:0.85em;color:#888;'>Verfügbare Sounds: 0001 bis 0028 (Format: 0001, 1, 01, etc.)</td></tr>";
+  html += "<tr>";
+  html += "<td colspan='2' style='text-align:center;padding-top:15px;'>";
+  html += "<button type='submit' class='btn btn-on' style='padding:10px 30px;'>Speichern</button>";
+  html += "</td>";
+  html += "</tr>";
+  html += "</table>";
+  html += "</form>";
+  html += "</div>";
+  
+  // Bestehende Sound-Trigger anzeigen
+  html += "<h4>📋 Konfigurierte Sound-Trigger</h4>";
+  html += "<div class='card'>";
+  html += "<table style='width:100%;'>";
+  html += "<tr style='border-bottom:2px solid #4e5361;'><th>Endpoint</th><th>Sound</th><th>URL</th><th>Aktion</th></tr>";
+  
+  bool hasSoundActive = false;
+  for (int i = 0; i < MAX_SOUND_TRIGGERS; i++) {
+    if (soundTriggers[i].active) {
+      hasSoundActive = true;
+      char soundNum[5];
+      sprintf(soundNum, "%04d", soundTriggers[i].soundNum);
+      html += "<tr>";
+      html += "<td><code>/triggersound/" + soundTriggers[i].endpoint + "</code></td>";
+      html += "<td><b>" + String(soundNum) + "</b></td>";
+      html += "<td><a href='/triggersound/" + soundTriggers[i].endpoint + "' target='_blank' style='color:#1fa3ec;'>Testen</a></td>";
+      html += "<td><button onclick='deleteSoundTrigger(" + String(i) + ")' class='btn btn-off' style='padding:5px 15px;font-size:0.85em;'>🗑️ Löschen</button></td>";
+      html += "</tr>";
+    }
+  }
+  
+  if (!hasSoundActive) {
+    html += "<tr><td colspan='4' style='text-align:center;color:#888;padding:20px;'>Keine Sound-Trigger konfiguriert</td></tr>";
   }
   
   html += "</table>";
@@ -690,6 +789,7 @@ void handleHTTP() {
   
   // JavaScript für AJAX Submit und Löschen
   html += "<script>";
+  // Relais-Trigger Submit
   html += "document.getElementById('httpForm').addEventListener('submit', function(e) {";
   html += "  e.preventDefault();";
   html += "  var endpoint = document.getElementById('endpoint').value;";
@@ -700,7 +800,7 @@ void handleHTTP() {
   html += "  xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');";
   html += "  xhr.onload = function() {";
   html += "    if (xhr.status === 200) {";
-  html += "      alert('✅ HTTP-Trigger gespeichert!');";
+  html += "      alert('✅ Relais-Trigger gespeichert!');";
   html += "      location.reload();";
   html += "    } else {";
   html += "      alert('❌ Fehler beim Speichern: ' + xhr.responseText);";
@@ -708,6 +808,27 @@ void handleHTTP() {
   html += "  };";
   html += "  xhr.send('endpoint=' + encodeURIComponent(endpoint) + '&relay=' + relay + '&duration=' + duration);";
   html += "});";
+  
+  // Sound-Trigger Submit
+  html += "document.getElementById('soundForm').addEventListener('submit', function(e) {";
+  html += "  e.preventDefault();";
+  html += "  var endpoint = document.getElementById('sound_endpoint').value;";
+  html += "  var soundNum = parseInt(document.getElementById('sound_num').value);";
+  html += "  var xhr = new XMLHttpRequest();";
+  html += "  xhr.open('POST', '/savehttpsound', true);";
+  html += "  xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');";
+  html += "  xhr.onload = function() {";
+  html += "    if (xhr.status === 200) {";
+  html += "      alert('✅ Sound-Trigger gespeichert!');";
+  html += "      location.reload();";
+  html += "    } else {";
+  html += "      alert('❌ Fehler beim Speichern: ' + xhr.responseText);";
+  html += "    }";
+  html += "  };";
+  html += "  xhr.send('endpoint=' + encodeURIComponent(endpoint) + '&sound=' + soundNum);";
+  html += "});";
+  
+  // Relais-Trigger löschen
   html += "function deleteTrigger(id) {";
   html += "  if (!confirm('Trigger wirklich löschen?')) return;";
   html += "  var xhr = new XMLHttpRequest();";
@@ -716,6 +837,23 @@ void handleHTTP() {
   html += "  xhr.onload = function() {";
   html += "    if (xhr.status === 200) {";
   html += "      alert('✅ Trigger gelöscht!');";
+  html += "      location.reload();";
+  html += "    } else {";
+  html += "      alert('❌ Fehler beim Löschen');";
+  html += "    }";
+  html += "  };";
+  html += "  xhr.send('id=' + id);";
+  html += "}";
+  
+  // Sound-Trigger löschen
+  html += "function deleteSoundTrigger(id) {";
+  html += "  if (!confirm('Sound-Trigger wirklich löschen?')) return;";
+  html += "  var xhr = new XMLHttpRequest();";
+  html += "  xhr.open('POST', '/deletehttpsound', true);";
+  html += "  xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');";
+  html += "  xhr.onload = function() {";
+  html += "    if (xhr.status === 200) {";
+  html += "      alert('✅ Sound-Trigger gelöscht!');";
   html += "      location.reload();";
   html += "    } else {";
   html += "      alert('❌ Fehler beim Löschen');";
@@ -734,13 +872,119 @@ void handleSound() {
   
   html += "<h3>🔊 Sound Player (DY-HV8F)</h3>";
   html += "<div class='card'>";
-  html += "<p style='color:#aaa;'>Feature in Entwicklung...</p>";
-  html += "<p>Hier können MP3-Dateien (0001-0028) abgespielt werden.</p>";
-  html += "<p><b>Hinweis:</b> DY-HV8F Modul an GPIO14 (RX) und GPIO15 (TX) anschließen.</p>";
+  html += "<p style='color:#1fa3ec;'><b>ℹ️ Info:</b> DY-HV8F Modul an GPIO14 (RX) und GPIO15 (TX) angeschlossen.</p>";
+  html += "<p style='font-size:0.9em;color:#aaa;'>28 Star Wars & Sound Effects Tracks verfügbar.</p>";
   html += "</div>";
+  
+  // Track-Liste
+  html += "<h4>🎵 Track-Liste</h4>";
+  html += "<div class='card'>";
+  html += "<table style='width:100%;'>";
+  html += "<tr style='border-bottom:2px solid #4e5361;'><th style='width:15%;'>ID</th><th style='width:60%;'>Dateiname</th><th style='width:25%;'>Aktion</th></tr>";
+  
+  // Track-Namen Array
+  const char* trackNames[28] = {
+    "0001_R2d2.mp3",
+    "0002_R2d2.mp3",
+    "0003_R2d2.mp3",
+    "0004_R2d2.mp3",
+    "0005_R2d2_Scream.mp3",
+    "0006_R2d2_Scream2.mp3",
+    "0007_R2d2.mp3",
+    "0008_R2d2_56.mp3",
+    "0009_R2d2_tztz.mp3",
+    "0010_r2d2_squeaks2.mp3",
+    "0011_r2d2_squeaks4.mp3",
+    "0012_r2d2_squeaks5.mp3",
+    "0013_r2d2_whistle2.mp3",
+    "0014_saberoff.mp3",
+    "0015_saberon.mp3",
+    "0016_imperialmarch.mp3",
+    "0017_StarWars_R2d2.mp3",
+    "0018_starWars_mainTitle.mp3",
+    "0019_cantina.mp3",
+    "0020_school-bell-56309.mp3",
+    "0021_airport-call-157168.mp3",
+    "0022_bell1-103417.mp3",
+    "0023_ding-dong-81717.mp3",
+    "0024_doorbell-247139.mp3",
+    "0025_electro-doorbell-262895.mp3",
+    "0026_intro-sound-bell-269297.mp3",
+    "0027_old-style-door-bell-101191.mp3",
+    "0028_success_bell-6776.mp3"
+  };
+  
+  for (int i = 0; i < 28; i++) {
+    String rowColor = (i % 2 == 0) ? "" : "background:#1a1b22;";
+    html += "<tr style='" + rowColor + "'>";
+    html += "<td><b>" + String(i + 1, DEC) + "</b></td>";
+    html += "<td><code style='font-size:0.85em;'>" + String(trackNames[i]) + "</code></td>";
+    html += "<td><button onclick='playTrack(" + String(i + 1) + ")' class='btn btn-on' style='padding:6px 20px;font-size:0.85em;'>▶️ Abspielen</button></td>";
+    html += "</tr>";
+  }
+  
+  html += "</table>";
+  html += "</div>";
+  
+  // Player-Steuerung
+  html += "<h4>🎮 Player-Steuerung</h4>";
+  html += "<div class='card' style='text-align:center;'>";
+  html += "<button onclick='controlPlayer(\"stop\")' class='btn btn-off' style='padding:10px 25px;margin:5px;'>⏹️ Stop</button>";
+  html += "<button onclick='controlPlayer(\"prev\")' class='btn btn-on' style='padding:10px 25px;margin:5px;'>⏪ Zurück</button>";
+  html += "<button onclick='controlPlayer(\"next\")' class='btn btn-on' style='padding:10px 25px;margin:5px;'>⏩ Weiter</button>";
+  html += "</div>";
+  
+  // JavaScript
+  html += "<script>";
+  html += "function playTrack(track) {";
+  html += "  var xhr = new XMLHttpRequest();";
+  html += "  xhr.open('GET', '/playsound?track=' + track, true);";
+  html += "  xhr.onload = function() {";
+  html += "    if (xhr.status === 200) {";
+  html += "      console.log('Track ' + track + ' wird abgespielt');";
+  html += "    }";
+  html += "  };";
+  html += "  xhr.send();";
+  html += "}";
+  html += "function controlPlayer(action) {";
+  html += "  var xhr = new XMLHttpRequest();";
+  html += "  xhr.open('GET', '/playsound?action=' + action, true);";
+  html += "  xhr.send();";
+  html += "}";
+  html += "</script>";
   
   html += getHTMLFooter();
   server.send(200, "text/html; charset=UTF-8", html);
+}
+
+void handlePlaySound() {
+  if (server.hasArg("track")) {
+    int track = server.arg("track").toInt();
+    if (track >= 1 && track <= 28) {
+      player.playSpecified(track);
+      Serial.println("🎵 Spiele Track: " + String(track));
+      server.send(200, "text/plain", "OK");
+      return;
+    }
+  }
+  
+  if (server.hasArg("action")) {
+    String action = server.arg("action");
+    if (action == "stop") {
+      player.stop();
+      Serial.println("⏹️ Player gestoppt");
+    } else if (action == "next") {
+      player.next();
+      Serial.println("⏩ Nächster Track");
+    } else if (action == "prev") {
+      player.previous();
+      Serial.println("⏪ Vorheriger Track");
+    }
+    server.send(200, "text/plain", "OK");
+    return;
+  }
+  
+  server.send(400, "text/plain", "Ungültige Parameter");
 }
 void handleRestart() {
   String html = getHTMLHeader("restart");
@@ -852,6 +1096,89 @@ void handleDeleteHTTP() {
   }
 }
 
+void handleSaveHTTPSound() {
+  if (server.hasArg("endpoint") && server.hasArg("sound")) {
+    String endpoint = server.arg("endpoint");
+    int soundNum = server.arg("sound").toInt();
+    
+    // Validierung
+    if (endpoint.length() == 0 || soundNum < 1 || soundNum > 28) {
+      server.send(400, "text/plain", "Ungültige Parameter");
+      return;
+    }
+    
+    // Endpoint darf keine Sonderzeichen außer - und _ enthalten
+    for (unsigned int i = 0; i < endpoint.length(); i++) {
+      char c = endpoint.charAt(i);
+      if (!isAlphaNumeric(c) && c != '-' && c != '_') {
+        server.send(400, "text/plain", "Endpoint darf nur Buchstaben, Zahlen, - und _ enthalten");
+        return;
+      }
+    }
+    
+    // Freien Slot finden
+    int freeSlot = -1;
+    for (int i = 0; i < MAX_SOUND_TRIGGERS; i++) {
+      if (!soundTriggers[i].active) {
+        freeSlot = i;
+        break;
+      }
+    }
+    
+    if (freeSlot == -1) {
+      server.send(400, "text/plain", "Maximale Anzahl Sound-Trigger erreicht (5)");
+      return;
+    }
+    
+    // Speichern
+    soundTriggers[freeSlot].endpoint = endpoint;
+    soundTriggers[freeSlot].soundNum = soundNum;
+    soundTriggers[freeSlot].active = true;
+    
+    // In Preferences speichern
+    String key = "sound_" + String(freeSlot);
+    String value = endpoint + "," + String(soundNum);
+    preferences.putString(key.c_str(), value);
+    
+    // Route dynamisch registrieren
+    String route = "/triggersound/" + endpoint;
+    server.on(route, HTTP_GET, handleTriggerSound);
+    
+    Serial.println("✅ Sound-Trigger gespeichert: " + route + " -> Sound " + String(soundNum));
+    
+    server.send(200, "text/plain", "Gespeichert");
+  } else {
+    server.send(400, "text/plain", "Fehlende Parameter");
+  }
+}
+
+void handleDeleteHTTPSound() {
+  if (server.hasArg("id")) {
+    int id = server.arg("id").toInt();
+    
+    // Validierung
+    if (id < 0 || id >= MAX_SOUND_TRIGGERS || !soundTriggers[id].active) {
+      server.send(400, "text/plain", "Ungültige ID");
+      return;
+    }
+    
+    // Trigger deaktivieren
+    String deletedEndpoint = soundTriggers[id].endpoint;
+    soundTriggers[id].active = false;
+    soundTriggers[id].endpoint = "";
+    soundTriggers[id].soundNum = 0;
+    
+    // Aus Preferences löschen
+    String key = "sound_" + String(id);
+    preferences.remove(key.c_str());
+    
+    Serial.println("🗑️ Sound-Trigger gelöscht: /triggersound/" + deletedEndpoint);
+    
+    server.send(200, "text/plain", "Gelöscht");
+  } else {
+    server.send(400, "text/plain", "Fehlende ID");
+  }
+}
 
 void handleTrigger() {
   String uri = server.uri();
@@ -884,6 +1211,35 @@ void handleTrigger() {
   }
   
   server.send(404, "text/plain", "Trigger nicht gefunden");
+}
+
+void handleTriggerSound() {
+  String uri = server.uri();
+  String endpoint = uri.substring(14); // "/triggersound/" entfernen
+  
+  // Passenden Sound-Trigger finden
+  for (int i = 0; i < MAX_SOUND_TRIGGERS; i++) {
+    if (soundTriggers[i].active && soundTriggers[i].endpoint == endpoint) {
+      int soundNum = soundTriggers[i].soundNum;
+      
+      if (soundNum < 1 || soundNum > 28) {
+        server.send(400, "text/plain", "Ungültige Sound-Nummer");
+        return;
+      }
+      
+      // Sound abspielen
+      player.playSpecified(soundNum);
+      
+      char soundFormatted[5];
+      sprintf(soundFormatted, "%04d", soundNum);
+      Serial.println("🎯 Sound-Trigger ausgelöst: " + endpoint + " -> Sound " + String(soundFormatted));
+      
+      server.send(200, "text/plain", "OK: Sound " + String(soundFormatted) + " wird abgespielt");
+      return;
+    }
+  }
+  
+  server.send(404, "text/plain", "Sound-Trigger nicht gefunden");
 }
 
 #ifdef MQTT_ENABLED
