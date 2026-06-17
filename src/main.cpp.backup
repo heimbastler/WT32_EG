@@ -1,0 +1,723 @@
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                    WT32-ETH01 (ESP32-WROOM-32) WT32_EG                       ║
+// ║                              Version 1.0                                     ║
+// ║                                                                              ║
+// ║  Hardware: WT32-ETH01 + 1x PCA9535 Relais Board (0x24)                      ║
+// ║  8 Relais: R16-R23                                                           ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// ┌────────────────────────────────────────────────────────────────────────────┐
+// │                       AKTUELLE GPIO ZUORDNUNG                              │
+// ├────────────┬───────────────┬───────────────────────────────────────────────┤
+// │   GPIO     │   Funktion    │               Beschreibung                    │
+// ├────────────┼───────────────┼───────────────────────────────────────────────┤
+// │ GPIO17  💡 │ Status LED    │ OnBoard LED (aktiv HIGH)                      │
+// │ GPIO32  📡 │ I²C SCL       │ Clock für PCA9535 + 4.7kΩ PU                 │
+// │ GPIO33  📡 │ I²C SDA       │ Daten für PCA9535 + 4.7kΩ PU                 │
+// ├────────────┼───────────────┼───────────────────────────────────────────────┤
+// │ GPIO12  ⚠️ │ RESERVE       │ ⚠️ KEIN Pull-up! Boot fail wenn HIGH!        │
+// ├────────────┼───────────────┼───────────────────────────────────────────────┤
+// │ GPIO18-27  │ ETH LAN8720   │ LAN8720 PHY (reserviert - nicht frei!)       │
+// └────────────┴───────────────┴───────────────────────────────────────────────┘
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                              I²C GERÄTE                                      ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+// PCA9535 Relay Board:  0x24    (8 Relais: R16-R23)
+//   Board C (0x24): A2 gelötet, A0+A1 offen
+
+#include <Wire.h>
+#include <WebServer.h>
+#include <ETH.h>
+#include <ArduinoOTA.h>
+#include <ESPmDNS.h>
+#include <Preferences.h>
+#include <Adafruit_PCA9535.h>
+
+#ifdef MQTT_ENABLED
+  #include <PubSubClient.h>
+#endif
+
+#include "config.h"
+
+// --- Network Funktionsprototypen ---
+void initNetworking();
+
+// --- Web Handler Funktionsprototypen ---
+void handleRoot();
+void handleHome();
+void handleToggle();
+void handleInfo();
+void handleSaveName();
+void handleRestart();
+String getHTMLHeader(String activeTab);
+String getHTMLFooter();
+
+// --- Relais Funktionen ---
+void setRelay(int index, bool state);
+void toggleRelay(int index);
+
+// ---------- I2C Setup ----------
+#define SDA_PIN 33
+#define SCL_PIN 32
+
+// ---------- Status LED ----------
+#define STATUS_LED_PIN 17
+
+// ---------- PCA9535 Adresse für Relais ----------
+Adafruit_PCA9535 pcaRel = Adafruit_PCA9535(); // RelaisBoard: 0x24
+
+// ---------- Webserver ----------
+WebServer server(80);
+
+// ---------- Preferences (NVS Storage) ----------
+Preferences preferences;
+
+// ---------- Zustandsspeicher ----------
+uint8_t relayState[8];   // 1 PCA9535 Expander mit 8 Ausgängen (R16-R23)
+
+// ---------- Relaisnamen, Index entspricht R16...R23 ----------
+// Namen sind editierbar über Web UI und werden in Preferences gespeichert
+String relayNames[8] = {
+  "Relais 16",  // R16, idx 0
+  "Relais 17",  // R17, idx 1
+  "Relais 18",  // R18, idx 2
+  "Relais 19",  // R19, idx 3
+  "Relais 20",  // R20, idx 4
+  "Relais 21",  // R21, idx 5
+  "Relais 22",  // R22, idx 6
+  "Relais 23"   // R23, idx 7
+};
+
+#ifdef MQTT_ENABLED
+// ---------- MQTT Setup ----------
+WiFiClient ethClient;
+PubSubClient mqttClient(ethClient);
+
+struct MQTTConfig {
+  bool enabled;
+  String server;
+  int port;
+  String user;
+  String password;
+} mqttConfig;
+
+void mqttCallback(char* topic, byte* payload, unsigned int length);
+void reconnectMQTT();
+void publishRelayState(int relayIndex);
+void publishAllStates();
+void sendHomeAssistantDiscovery();
+#endif
+
+// ======================================================
+// SETUP
+// ======================================================
+void setup() {
+  Serial.begin(115200);
+  delay(1000);
+  
+  Serial.println("\n\n╔══════════════════════════════════════════════════════════╗");
+  Serial.println("║       WT32_EG - Smart Home Controller (Ethernet)       ║");
+  Serial.println("║                    Version 1.0                          ║");
+  Serial.println("╚══════════════════════════════════════════════════════════╝\n");
+  
+  // --- Status LED Init ---
+  pinMode(STATUS_LED_PIN, OUTPUT);
+  digitalWrite(STATUS_LED_PIN, HIGH);  // LED an beim Bootvorgang
+  
+  // --- I2C Init ---
+  Wire.begin(SDA_PIN, SCL_PIN);
+  Serial.println("📡 I²C Bus initialisiert (SDA=GPIO33, SCL=GPIO32)");
+  
+  // --- Preferences laden ---
+  preferences.begin("WT32_EG", false);
+  Serial.println("💾 Preferences geladen");
+  
+  // Relais-Namen aus NVS laden
+  for (int i = 0; i < 8; i++) {
+    String key = "relay_" + String(i + 16);  // R16-R23
+    String savedName = preferences.getString(key.c_str(), "");
+    if (savedName.length() > 0) {
+      relayNames[i] = savedName;
+    }
+  }
+  
+  // --- PCA9535 Relais Board Init ---
+  Serial.println("🔌 Initialisiere PCA9535 Relais Board...");
+  if (!pcaRel.begin(0x24)) {
+    Serial.println("❌ FEHLER: PCA9535 @ 0x24 nicht gefunden!");
+    Serial.println("   Bitte I²C-Verkabelung prüfen:");
+    Serial.println("   - SDA → GPIO33");
+    Serial.println("   - SCL → GPIO32");
+    Serial.println("   - Adresse 0x24 (A2 gelötet, A0+A1 offen)");
+  } else {
+    Serial.println("✅ PCA9535 @ 0x24 gefunden (8 Relais: R16-R23)");
+    
+    // Alle Pins als Output konfigurieren und AUS schalten
+    for (int i = 0; i < 8; i++) {
+      pcaRel.pinMode(i, OUTPUT);
+      pcaRel.digitalWrite(i, LOW);  // Relais AUS (invertierte Logik: LOW=AUS, HIGH=AN)
+      relayState[i] = 0;
+    }
+    Serial.println("   Alle Relais initialisiert (AUS)");
+  }
+  
+  // --- Networking Init ---
+  initNetworking();
+  
+  // --- mDNS Init ---
+  if (MDNS.begin(HOSTNAME)) {
+    Serial.println("✅ mDNS gestartet: http://" + String(HOSTNAME) + ".local");
+    MDNS.addService("http", "tcp", 80);
+  }
+  
+  // --- OTA Init ---
+  ArduinoOTA.setHostname(HOSTNAME);
+  ArduinoOTA.setPassword(OTA_PASSWORD);
+  
+  ArduinoOTA.onStart([]() {
+    String type = (ArduinoOTA.getCommand() == U_FLASH) ? "Sketch" : "Filesystem";
+    Serial.println("🔄 OTA Update gestartet: " + type);
+    digitalWrite(STATUS_LED_PIN, LOW);  // LED aus während OTA
+  });
+  
+  ArduinoOTA.onEnd([]() {
+    Serial.println("\n✅ OTA Update abgeschlossen");
+  });
+  
+  ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
+    Serial.printf("Progress: %u%%\r", (progress / (total / 100)));
+  });
+  
+  ArduinoOTA.onError([](ota_error_t error) {
+    Serial.printf("❌ OTA Error[%u]: ", error);
+    if (error == OTA_AUTH_ERROR) Serial.println("Auth Failed");
+    else if (error == OTA_BEGIN_ERROR) Serial.println("Begin Failed");
+    else if (error == OTA_CONNECT_ERROR) Serial.println("Connect Failed");
+    else if (error == OTA_RECEIVE_ERROR) Serial.println("Receive Failed");
+    else if (error == OTA_END_ERROR) Serial.println("End Failed");
+  });
+  
+  ArduinoOTA.begin();
+  Serial.println("✅ OTA Update aktiviert");
+  
+#ifdef MQTT_ENABLED
+  // --- MQTT Init ---
+  mqttConfig.enabled = preferences.getBool("mqtt_enabled", false);
+  mqttConfig.server = preferences.getString("mqtt_server", MQTT_SERVER);
+  mqttConfig.port = preferences.getInt("mqtt_port", MQTT_PORT);
+  mqttConfig.user = preferences.getString("mqtt_user", MQTT_USER);
+  mqttConfig.password = preferences.getString("mqtt_pass", MQTT_PASSWORD);
+  
+  if (mqttConfig.enabled) {
+    mqttClient.setServer(mqttConfig.server.c_str(), mqttConfig.port);
+    mqttClient.setCallback(mqttCallback);
+    Serial.println("✅ MQTT konfiguriert: " + mqttConfig.server + ":" + String(mqttConfig.port));
+  }
+#endif
+  
+  // --- Webserver Routen ---
+  server.on("/", handleRoot);
+  server.on("/home", handleHome);
+  server.on("/toggle", handleToggle);
+  server.on("/info", handleInfo);
+  server.on("/savename", handleSaveName);
+  server.on("/restart", handleRestart);
+  
+#ifdef MQTT_ENABLED
+  server.on("/mqtt", handleMQTT);
+  server.on("/savemqtt", handleSaveMQTT);
+#endif
+  
+  server.begin();
+  Serial.println("✅ Webserver gestartet auf Port 80");
+  
+  Serial.println("\n╔══════════════════════════════════════════════════════════╗");
+  Serial.println("║                  🚀 SYSTEM BEREIT! 🚀                    ║");
+  Serial.println("╚══════════════════════════════════════════════════════════╝\n");
+  
+  digitalWrite(STATUS_LED_PIN, LOW);  // LED aus nach erfolgreichem Boot
+}
+
+// ======================================================
+// LOOP
+// ======================================================
+void loop() {
+  ArduinoOTA.handle();
+  server.handleClient();
+  
+#ifdef MQTT_ENABLED
+  if (mqttConfig.enabled) {
+    if (!mqttClient.connected()) {
+      reconnectMQTT();
+    }
+    mqttClient.loop();
+  }
+#endif
+  
+  delay(10);
+}
+
+// ======================================================
+// RELAIS FUNKTIONEN
+// ======================================================
+void setRelay(int index, bool state) {
+  if (index < 0 || index >= 8) return;
+  
+  pcaRel.digitalWrite(index, state ? HIGH : LOW);
+  relayState[index] = state ? 1 : 0;
+  
+  Serial.println((state ? "✅ AN  " : "❌ AUS ") + relayNames[index] + " (R" + String(index + 16) + ")");
+  
+#ifdef MQTT_ENABLED
+  publishRelayState(index);
+#endif
+}
+
+void toggleRelay(int index) {
+  if (index < 0 || index >= 8) return;
+  setRelay(index, !relayState[index]);
+}
+
+// ======================================================
+// WEB HANDLER FUNKTIONEN
+// ======================================================
+
+// ===== Gemeinsame HTML-Header-Funktion (Tasmota Dark Style) =====
+String getHTMLHeader(String activeTab) {
+  String html = "<html><head>";
+  html += "<meta charset='UTF-8'>";
+  html += "<title>WT32_EG</title>";
+  html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
+  html += "<style>";
+  // Tasmota Dark Mode Style
+  html += "body{font-family:Verdana,Arial,sans-serif;margin:0;padding:0;background:#1a1a1a;color:#eee;font-size:12px;}";
+  html += ".container{max-width:600px;margin:0 auto;background:#252525;overflow:hidden;}";
+  html += "h2{color:#eee;text-align:center;padding:12px 10px;font-size:16px;margin:0;background:#1fa3ec;font-weight:normal;}";
+  html += "h3{color:#eee;margin:12px 8px 8px 8px;border-left:2px solid #1fa3ec;padding-left:8px;font-size:14px;font-weight:normal;}";
+  
+  // Tab-Navigation (Tasmota-Style)
+  html += ".tabs{display:flex;background:#1a1a1a;margin:0;padding:0;list-style:none;border-bottom:1px solid #333;}";
+  html += ".tab{flex:1;text-align:center;padding:10px 5px;cursor:pointer;background:#1a1a1a;border:none;font-size:12px;color:#aaa;text-decoration:none;display:block;transition:background 0.2s;}";
+  html += ".tab:hover{background:#333;}";
+  html += ".tab.active{background:#1fa3ec;color:#fff;}";
+  
+  // Content Area
+  html += ".content{padding:8px;}";
+  
+  // Button Styles (Tasmota-ähnlich)
+  html += ".btn{padding:6px 10px;margin:2px;border:1px solid #333;border-radius:3px;cursor:pointer;font-size:12px;transition:all 0.2s;min-width:200px;display:inline-block;text-align:center;text-decoration:none;background:#444;color:#eee;}";
+  html += ".btn:hover{background:#555;}";
+  html += ".btn:active{transform:scale(0.98);}";
+  html += ".btn-on{background:#47c266;color:#fff;border-color:#47c266;}";
+  html += ".btn-on:hover{background:#5cd67a;}";
+  html += ".btn-off{background:#d43535;color:#fff;border-color:#d43535;}";
+  html += ".btn-off:hover{background:#e84848;}";
+  
+  // Layout Styles
+  html += ".grid{display:grid;grid-template-columns:1fr;gap:8px;margin:8px 0;}";
+  html += ".btn-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0;}";
+  html += ".card{background:#2a2a2a;padding:8px;border-radius:3px;border:1px solid #333;margin:8px 0;}";
+  
+  // Table Styles
+  html += "table{border-collapse:collapse;width:100%;margin:8px 0;font-size:11px;}";
+  html += "td,th{border:1px solid #333;padding:4px;text-align:left;}";
+  html += "th{background:#1a1a1a;font-weight:bold;color:#999;}";
+  html += "td{background:#2a2a2a;}";
+  
+  // Labels
+  html += "label{color:#aaa;font-size:12px;}";
+  html += "label b{color:#eee;}";
+  html += "</style>";
+  
+  // JavaScript für AJAX-Requests ohne Seiten-Reload
+  html += "<script>";
+  html += "function toggleRelay(r,btnElement){";
+  html += "console.log('Toggle relay '+r);";
+  // OPTIMISTIC UI: Button sofort umschalten für schnelles Feedback
+  html += "var btn=btnElement;";
+  html += "var wasOn=btn.classList.contains('btn-on');";
+  html += "btn.classList.remove('btn-on','btn-off');";
+  html += "btn.classList.add(wasOn?'btn-off':'btn-on');";
+  // Text aktualisieren
+  html += "var parts=btn.innerHTML.split(':');";
+  html += "if(parts.length>1){";
+  html += "btn.innerHTML=parts[0]+': '+(wasOn?'AUS':'EIN');";
+  html += "}";
+  // Request zum Server
+  html += "fetch('/toggle?relay='+r)";
+  html += ".then(response=>response.text())";
+  html += ".then(data=>console.log('Toggle OK'))";
+  html += ".catch(err=>location.reload());";  // Bei Fehler Seite neu laden
+  html += "}";
+  html += "</script>";
+  html += "</head><body>";
+  
+  // Container & Header
+  html += "<div class='container'>";
+  html += "<h2>🏠 WT32_EG</h2>";
+  
+  // Tab-Navigation
+  html += "<div class='tabs'>";
+  html += "<a href='/home' class='tab ";
+  html += (activeTab == "home" ? "active" : "");
+  html += "'>🏠 Home</a>";
+  html += "<a href='/info' class='tab ";
+  html += (activeTab == "info" ? "active" : "");
+  html += "'>ℹ️ Info</a>";
+#ifdef MQTT_ENABLED
+  html += "<a href='/mqtt' class='tab ";
+  html += (activeTab == "mqtt" ? "active" : "");
+  html += "'>📡 MQTT</a>";
+#endif
+  html += "<a href='/restart' class='tab ";
+  html += (activeTab == "restart" ? "active" : "");
+  html += "'>🔄 Restart</a>";
+  html += "</div>";
+  
+  html += "<div class='content'>";
+  return html;
+}
+
+String getHTMLFooter() {
+  String html = "</div>"; // content
+  html += "</div>"; // container
+  html += "</body></html>";
+  return html;
+}
+
+void handleRoot() {
+  // Standardmäßig zur Home-Seite weiterleiten
+  server.sendHeader("Location", "/home");
+  server.send(303);
+}
+
+void handleHome() {
+  String html = getHTMLHeader("home");
+  
+  // System Info Card
+  html += "<div class='card' style='background:#1a1a1a;border:1px solid #1fa3ec;margin-bottom:12px;'>";
+  html += "<table style='margin:0;'>";
+  html += "<tr><td><b>Device:</b></td><td>WT32_EG</td></tr>";
+  html += "<tr><td><b>IP:</b></td><td>" + ETH.localIP().toString() + "</td></tr>";
+  html += "<tr><td><b>MAC:</b></td><td>" + ETH.macAddress() + "</td></tr>";
+  html += "</table>";
+  html += "</div>";
+  
+  // Lampen & Relais - alle R16-R23 in 2-spaltigem Grid
+  html += "<h3>💡 Relais Steuerung (R16-R23)</h3>";
+  html += "<div class='card'>";
+  html += "<div class='btn-grid'>";
+  
+  // R16-R23 alle in einer Schleife
+  for (int i = 0; i < 8; i++) {
+    int relayNum = i + 16;
+    String relaisClass = relayState[i] ? "btn-on" : "btn-off";
+    String relaisNumStr = "R" + String(relayNum);
+    String icon = "🔌";
+    String relaisStatus = relayState[i] ? ": EIN" : ": AUS";
+    
+    html += "<button id='relay-" + String(i) + "' onclick='toggleRelay(" + String(i) + ",this)' class='btn " + relaisClass + "'>";
+    html += icon + " " + String(relayNames[i]) + " (" + relaisNumStr + ")" + relaisStatus;
+    html += "</button>";
+  }
+  
+  html += "</div>"; // btn-grid
+  html += "</div>"; // card
+  
+  html += getHTMLFooter();
+  server.send(200, "text/html; charset=UTF-8", html);
+}
+
+void handleToggle() {
+  if (server.hasArg("relay")) {
+    int relayIdx = server.arg("relay").toInt();
+    toggleRelay(relayIdx);
+  }
+  server.send(200, "text/plain", "OK");
+}
+
+void handleInfo() {
+  String html = getHTMLHeader("info");
+  
+  // Netzwerk-Informationen
+  html += "<h3>🌐 Netzwerk</h3>";
+  html += "<div class='card'>";
+  html += "<table>";
+  html += "<tr><td><b>IP-Adresse:</b></td><td>" + ETH.localIP().toString() + "</td></tr>";
+  html += "<tr><td><b>MAC-Adresse:</b></td><td>" + ETH.macAddress() + "</td></tr>";
+  html += "<tr><td><b>Hostname:</b></td><td>" + String(HOSTNAME) + "</td></tr>";
+  html += "<tr><td><b>Link Speed:</b></td><td>" + String(ETH.linkSpeed()) + " Mbps</td></tr>";
+  html += "<tr><td><b>Full Duplex:</b></td><td>" + String(ETH.fullDuplex() ? "Ja" : "Nein") + "</td></tr>";
+  html += "</table>";
+  html += "</div>";
+  
+  // System-Informationen
+  html += "<h3>💾 System</h3>";
+  html += "<div class='card'>";
+  html += "<table>";
+  html += "<tr><td><b>Chip Model:</b></td><td>" + String(ESP.getChipModel()) + "</td></tr>";
+  html += "<tr><td><b>CPU Frequenz:</b></td><td>" + String(ESP.getCpuFreqMHz()) + " MHz</td></tr>";
+  html += "<tr><td><b>Free Heap:</b></td><td>" + String(ESP.getFreeHeap()) + " Bytes</td></tr>";
+  html += "<tr><td><b>Flash Size:</b></td><td>" + String(ESP.getFlashChipSize() / 1024 / 1024) + " MB</td></tr>";
+  html += "<tr><td><b>Sketch Size:</b></td><td>" + String(ESP.getSketchSize() / 1024) + " KB</td></tr>";
+  html += "<tr><td><b>Free Sketch:</b></td><td>" + String(ESP.getFreeSketchSpace() / 1024) + " KB</td></tr>";
+  html += "</table>";
+  html += "</div>";
+  
+  // Relais Status
+  html += "<h3>🔌 Relais Status</h3>";
+  html += "<div class='card'>";
+  html += "<table>";
+  html += "<tr><th>Relais</th><th>Name</th><th>Status</th></tr>";
+  for (int i = 0; i < 8; i++) {
+    String status = relayState[i] ? "✅ AN" : "❌ AUS";
+    String color = relayState[i] ? "#47c266" : "#d43535";
+    html += "<tr>";
+    html += "<td><b>R" + String(i + 16) + "</b></td>";
+    html += "<td>" + relayNames[i] + "</td>";
+    html += "<td style='color:" + color + ";font-weight:bold;'>" + status + "</td>";
+    html += "</tr>";
+  }
+  html += "</table>";
+  html += "</div>";
+  
+  html += getHTMLFooter();
+  server.send(200, "text/html; charset=UTF-8", html);
+}
+
+void handleSaveName() {
+  if (server.hasArg("relay") && server.hasArg("name")) {
+    int relayIdx = server.arg("relay").toInt();
+    String newName = server.arg("name");
+    
+    if (relayIdx >= 0 && relayIdx < 8 && newName.length() > 0) {
+      relayNames[relayIdx] = newName;
+      String key = "relay_" + String(relayIdx + 16);
+      preferences.putString(key.c_str(), newName);
+      server.send(200, "text/plain", "Gespeichert");
+      return;
+    }
+  }
+  server.send(400, "text/plain", "Fehler");
+}
+
+void handleRestart() {
+  String html = getHTMLHeader("restart");
+  
+  html += "<h3>🔄 System Neustart</h3>";
+  html += "<div class='card'>";
+  html += "<p style='text-align:center;padding:20px;'>";
+  html += "System wird neu gestartet...<br><br>";
+  html += "Bitte warten Sie ca. 10 Sekunden.<br>";
+  html += "Die Seite lädt automatisch neu.";
+  html += "</p>";
+  html += "</div>";
+  
+  html += "<script>";
+  html += "setTimeout(function(){ window.location.href='/home'; }, 10000);";
+  html += "</script>";
+  
+  html += getHTMLFooter();
+  server.send(200, "text/html; charset=UTF-8", html);
+  
+  delay(1000);
+  ESP.restart();
+}
+
+#ifdef MQTT_ENABLED
+// ======================================================
+// MQTT FUNKTIONEN
+// ======================================================
+void mqttCallback(char* topic, byte* payload, unsigned int length) {
+  String topicStr = String(topic);
+  String payloadStr = "";
+  for (unsigned int i = 0; i < length; i++) {
+    payloadStr += (char)payload[i];
+  }
+  
+  Serial.println("📨 MQTT: " + topicStr + " = " + payloadStr);
+  
+  // Relais Commands: wt32eg/relay/X/set
+  if (topicStr.startsWith(String(MQTT_BASE_TOPIC) + "/relay/") && topicStr.endsWith("/set")) {
+    int relayIdx = topicStr.substring(String(MQTT_BASE_TOPIC).length() + 7, topicStr.indexOf("/set")).toInt();
+    if (relayIdx >= 16 && relayIdx <= 23) {
+      bool state = (payloadStr == "ON");
+      setRelay(relayIdx - 16, state);  // R16-R23 → Index 0-7
+    }
+  }
+}
+
+void reconnectMQTT() {
+  static unsigned long lastAttempt = 0;
+  if (millis() - lastAttempt < 5000) return;  // Nur alle 5 Sekunden versuchen
+  
+  lastAttempt = millis();
+  
+  Serial.print("📡 Verbinde mit MQTT Broker...");
+  String clientId = "WT32_EG_" + String(ESP.getEfuseMac(), HEX);
+  
+  bool connected = false;
+  if (mqttConfig.user.length() > 0) {
+    connected = mqttClient.connect(clientId.c_str(), mqttConfig.user.c_str(), mqttConfig.password.c_str());
+  } else {
+    connected = mqttClient.connect(clientId.c_str());
+  }
+  
+  if (connected) {
+    Serial.println(" ✅ Verbunden!");
+    
+    // Subscribe zu Command Topics
+    for (int i = 16; i <= 23; i++) {
+      String cmdTopic = String(MQTT_BASE_TOPIC) + "/relay/" + String(i) + "/set";
+      mqttClient.subscribe(cmdTopic.c_str());
+    }
+    
+    // Home Assistant Discovery senden
+    sendHomeAssistantDiscovery();
+    
+    // Alle States publishen
+    publishAllStates();
+  } else {
+    Serial.println(" ❌ Fehler: " + String(mqttClient.state()));
+  }
+}
+
+void publishRelayState(int relayIndex) {
+  if (!mqttClient.connected() || !mqttConfig.enabled) return;
+  if (relayIndex < 0 || relayIndex >= 8) return;
+  
+  String stateTopic = String(MQTT_BASE_TOPIC) + "/relay/" + String(relayIndex + 16) + "/state";
+  String statePayload = relayState[relayIndex] ? "ON" : "OFF";
+  
+  mqttClient.publish(stateTopic.c_str(), statePayload.c_str(), true);
+}
+
+void publishAllStates() {
+  if (!mqttClient.connected() || !mqttConfig.enabled) return;
+  
+  for (int i = 0; i < 8; i++) {
+    publishRelayState(i);
+    delay(20);
+  }
+}
+
+void sendHomeAssistantDiscovery() {
+  if (!mqttClient.connected() || !mqttConfig.enabled) return;
+  
+  Serial.println("📡 Sende Home Assistant Discovery Messages...");
+  
+  String deviceInfo = "\"device\":{";
+  deviceInfo += "\"identifiers\":[\"wt32_eg\"],";
+  deviceInfo += "\"name\":\"WT32_EG\",";
+  deviceInfo += "\"model\":\"WT32-ETH01\",";
+  deviceInfo += "\"manufacturer\":\"Espressif\",";
+  deviceInfo += "\"sw_version\":\"1.0\"";
+  deviceInfo += "}";
+  
+  // Relais Discovery (R16-R23)
+  for (int i = 0; i < 8; i++) {
+    int relayNum = i + 16;
+    String relayDeviceId = "wt32eg_relay_" + String(relayNum);
+    String relayName = relayNames[i] + " (R" + String(relayNum) + ")";
+    String relayObjectId = "relay_" + String(relayNum);
+    
+    String discoveryTopic = String(MQTT_DISCOVERY_PREFIX) + "/switch/" + relayDeviceId + "/config";
+    String stateTopic = String(MQTT_BASE_TOPIC) + "/relay/" + String(relayNum) + "/state";
+    String commandTopic = String(MQTT_BASE_TOPIC) + "/relay/" + String(relayNum) + "/set";
+    
+    String payload = "{";
+    payload += "\"name\":\"" + relayName + "\",";
+    payload += "\"unique_id\":\"" + relayDeviceId + "\",";
+    payload += "\"object_id\":\"" + relayObjectId + "\",";
+    payload += "\"state_topic\":\"" + stateTopic + "\",";
+    payload += "\"command_topic\":\"" + commandTopic + "\",";
+    payload += "\"payload_on\":\"ON\",";
+    payload += "\"payload_off\":\"OFF\",";
+    payload += "\"state_on\":\"ON\",";
+    payload += "\"state_off\":\"OFF\",";
+    payload += "\"optimistic\":false,";
+    payload += deviceInfo + "}";
+    
+    mqttClient.publish(discoveryTopic.c_str(), payload.c_str(), true);
+    Serial.println("  ✅ R" + String(relayNum) + ": " + relayNames[i]);
+    delay(50);
+  }
+  
+  Serial.println("📡 Discovery abgeschlossen!");
+}
+
+void handleMQTT() {
+  String html = getHTMLHeader("mqtt");
+  
+  html += "<h3>📡 MQTT Einstellungen</h3>";
+  html += "<div class='card'>";
+  html += "<form action='/savemqtt' method='POST' style='padding:10px;'>";
+  
+  html += "<div style='margin:15px 0;'>";
+  html += "<label><input type='checkbox' name='enabled' " + String(mqttConfig.enabled ? "checked" : "") + "> MQTT aktivieren</label>";
+  html += "</div>";
+  
+  html += "<div style='margin:15px 0;'>";
+  html += "<label><b>MQTT Broker IP:</b></label><br>";
+  html += "<input type='text' name='server' value='" + mqttConfig.server + "' style='width:100%;padding:5px;background:#1a1a1a;border:1px solid #333;color:#eee;border-radius:3px;'>";
+  html += "</div>";
+  
+  html += "<div style='margin:15px 0;'>";
+  html += "<label><b>Port:</b></label><br>";
+  html += "<input type='number' name='port' value='" + String(mqttConfig.port) + "' style='width:100%;padding:5px;background:#1a1a1a;border:1px solid #333;color:#eee;border-radius:3px;'>";
+  html += "</div>";
+  
+  html += "<div style='margin:15px 0;'>";
+  html += "<label><b>Benutzername:</b></label><br>";
+  html += "<input type='text' name='user' value='" + mqttConfig.user + "' style='width:100%;padding:5px;background:#1a1a1a;border:1px solid #333;color:#eee;border-radius:3px;'>";
+  html += "</div>";
+  
+  html += "<div style='margin:15px 0;'>";
+  html += "<label><b>Passwort:</b></label><br>";
+  html += "<input type='password' name='password' value='" + mqttConfig.password + "' style='width:100%;padding:5px;background:#1a1a1a;border:1px solid #333;color:#eee;border-radius:3px;'>";
+  html += "</div>";
+  
+  html += "<div style='margin:20px 0;text-align:center;'>";
+  html += "<button type='submit' class='btn btn-on' style='min-width:auto;padding:10px 30px;'>Speichern & Neu starten</button>";
+  html += "</div>";
+  
+  html += "</form>";
+  html += "</div>";
+  
+  html += getHTMLFooter();
+  server.send(200, "text/html; charset=UTF-8", html);
+}
+
+void handleSaveMQTT() {
+  mqttConfig.enabled = server.hasArg("enabled");
+  mqttConfig.server = server.arg("server");
+  mqttConfig.port = server.arg("port").toInt();
+  mqttConfig.user = server.arg("user");
+  mqttConfig.password = server.arg("password");
+  
+  preferences.putBool("mqtt_enabled", mqttConfig.enabled);
+  preferences.putString("mqtt_server", mqttConfig.server);
+  preferences.putInt("mqtt_port", mqttConfig.port);
+  preferences.putString("mqtt_user", mqttConfig.user);
+  preferences.putString("mqtt_pass", mqttConfig.password);
+  
+  String html = getHTMLHeader("mqtt");
+  html += "<h3>✅ Einstellungen gespeichert!</h3>";
+  html += "<div class='card'>";
+  html += "<p style='text-align:center;padding:20px;'>";
+  html += "MQTT-Konfiguration wurde gespeichert.<br><br>";
+  html += "System wird neu gestartet...<br>";
+  html += "Bitte warten Sie ca. 10 Sekunden.";
+  html += "</p>";
+  html += "</div>";
+  html += "<script>";
+  html += "setTimeout(function(){ window.location.href='/home'; }, 10000);";
+  html += "</script>";
+  html += getHTMLFooter();
+  
+  server.send(200, "text/html; charset=UTF-8", html);
+  delay(1000);
+  ESP.restart();
+}
+#endif

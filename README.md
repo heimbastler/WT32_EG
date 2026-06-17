@@ -1,16 +1,65 @@
 # WT32_EG - Smart Home Controller
 
 ## 📋 Beschreibung
-**WT32-ETH01 (ESP32)** zur Steuerung im EG. Das System steuert Lampen über I²C-Relaismodule.
+**WT32-ETH01 (ESP32)** zur Steuerung im EG. Das System steuert Geräte über ein einzelnes I²C-Relaismodul mit 8 Relais.
+
+**Vereinfachte Version basierend auf [WT32_KG](https://github.com/heimbastler/WT32_KG):**
+- ✅ 1x PCA9535 Relais Board (8 Relais: R16-R23)
+- ✅ Ethernet-Verbindung (LAN8720 PHY)
+- ✅ Web-Interface zur Relais-Steuerung
+- ✅ OTA Updates über Ethernet
+- ✅ Optional: MQTT für Home Assistant Integration
+- ❌ Keine Touch-Sensoren (MPR121)
+- ❌ Kein Input-Expander (MCP23017)
+- ❌ Keine Temperatursensoren (DS18B20)
+- ❌ Keine Dimmer
+- ❌ Kein ESP-NOW Gateway
+
+---
+
+## 🚀 Schnellstart
+
+### 1️⃣ Konfiguration erstellen
+
+```bash
+# Kopiere die Beispiel-Konfiguration
+cp config.h.example src/config.h
+
+# Bearbeite src/config.h und passe an:
+# - HOSTNAME (Standard: "wt32-eg")
+# - Ethernet IP (DHCP oder statisch)
+# - Optional: MQTT Einstellungen für Home Assistant
+```
+
+### 2️⃣ Projekt kompilieren & flashen
+
+```bash
+# Via USB flashen (beim ersten Mal)
+pio run -e wt32-eth01 --target upload
+
+# Via OTA flashen (nachfolgende Updates)
+# 1. Passe die IP-Adresse in platformio.ini an
+# 2. Dann:
+pio run -e wt32-eth01-ota --target upload
+```
+
+### 3️⃣ Web-Interface öffnen
+
+Nach dem Flashen:
+1. Serielle Konsole öffnen (115200 Baud)
+2. IP-Adresse notieren (bei DHCP)
+3. Browser öffnen: `http://192.168.178.XXX` oder `http://wt32-eg.local`
+
+---
 
 ## ⚙️ Hardware
 
-### 🖥️ Hauptcontroller: WT32-ETH01 (ESP32) – Version 1.4
+### 🖥️ Hauptcontroller: WT32-ETH01 (ESP32)
+
 <img src="pictures/WT32-ETH01_pinout_LL.png" alt="WT32-ETH01 Pinout" width="100%">
 
-<img src="pictures/WT32-Board.jpg" alt="WT32-ETH01 Pinout" width="100%">
-
 **Features:**
+- ESP32-WROOM-32 Mikrocontroller
 - Ethernet-Verbindung über LAN8720 PHY
 - I²C Kommunikation (GPIO32/SCL, GPIO33/SDA)
 
@@ -21,22 +70,22 @@
                               │      ╔═══════════╗       │
                               │      ║   ESP32   ║       │
                               │      ║   WROOM   ║       │
-                              │      ║     S1    ║       │
+                              │      ║    32     ║       │
                               │      ╚═══════════╝       │
                               ├──────────────────────────┤
                               │                          │
-          EN (Programming)  1 │●                        ●│ 24  TXD (GPIO1)   - I/O, Prog & Debug
-          GND (Masse)       2 │●                        ●│ 23  RXD (GPIO3)   - I/O, Prog & Debug  
-          3V3 (+3.3V)       3 │●                        ●│ 22  IO0 (GPIO0)   - LAN REFCLK0
+          EN (Programming)  1 │●                        ●│ 24  TXD (GPIO1)
+          GND (Masse)       2 │●                        ●│ 23  RXD (GPIO3)
+          3V3 (+3.3V)       3 │●                        ●│ 22  IO0 (GPIO0) - ETH_REFCLK0
           EN (Programming)  4 │●                        ●│ 21  GND (Masse)
-    SCL - CFG (GPIO32)      5 │●                        ●│ 20  IO39 (GPIO39) - 
-    SDA - 485_EN (GPIO33)   6 │●                        ●│ 19  IO36 (GPIO36) - 
-          ---               7 │●                        ●│ 18  IO14 (GPIO14) - RX2 (zur Komunikation mit DY-HV8F Soundmodul)
-          TXD (GPIO17)      8 │●                        ●│ 17  IO15 (GPIO15) - TX2 (zur Komunikation mit DY-HV8F Soundmodul)
-          RXD (GPIO05)      9 │●                        ●│ 16  IO04 (GPIO04) - 
-          3V3 (+3.3V)      10 │●                        ●│ 15  IO35 (GPIO35) - Reserve (Input-only)
+    SCL - CFG (GPIO32)      5 │●                        ●│ 20  IO39 (GPIO39)
+    SDA - 485_EN (GPIO33)   6 │●                        ●│ 19  IO36 (GPIO36)
+          ---               7 │●                        ●│ 18  IO14 (GPIO14)
+          TXD (GPIO17)      8 │●                        ●│ 17  IO15 (GPIO15)
+          RXD (GPIO05)      9 │●                        ●│ 16  IO04 (GPIO04)
+          3V3 (+3.3V)      10 │●                        ●│ 15  IO35 (GPIO35)
           GND (Masse)      11 │●                        ●│ 14  IO12 (GPIO12) - ⚠️ BOOT fail wenn HIGH!
-          5V (+5V In)      12 │●                        ●│ 13  IO2  (GPIO2)  - 
+          5V (+5V In)      12 │●                        ●│ 13  IO2  (GPIO2)
                               │                          │
                               ├───┐                  ┌───┤
                               │   │   ╔══════════╗   │   │
@@ -46,46 +95,77 @@
                               └───┘                  └───┘
 ```
 
-> **⚠️ HINWEIS:** Laut Diagramm sind **IO5 und IO35** im offiziellen Schaltplan **vertauscht**!  
-> Die korrekte Zuordnung ist in der GPIO-Übersichtstabelle unten aufgeführt.
-
-### 🔌 Relais Boards: XL9535-K1V5
+### 🔌 Relais Board: PCA9535 (XL9535-K8V5)
 8 Kanal Erweiterungsrelais Modul 5V Netzteil I²C Kommunikation Optokoppler Isolation Board
 
 <img src="pictures/Board XL9535-K8V5.png" alt="Relais Board XL9535-K8V5" width="60%">
 
-**I²C-Adressen:**
-- Board C: `0x24` (A2 gelötet, A0+A1 offen)
+**I²C-Adresse:**
+- Board: `0x24` (A2 gelötet, A0+A1 offen)
 
-> **GPIO-Zuordnung:** Siehe [GPIO-Haupttabelle](#-gpio-pinbelegung-übersicht-wt32-eth01) → GPIO2 (PWM Out) ⚠️ Boot-kritisch!
-
+**Dokumentation:**
+- [GitHub: micropython-xl9535-kxv5-relay](https://github.com/mcauser/micropython-xl9535-kxv5-relay)
 
 ---
 
-### 🔒 LAN8720 PHY Ethernet GPIO Konfiguration
+## 🔌 GPIO Pinbelegung
+
+**Verwendete GPIOs:**
+```
+╔═══════════╦══════════════╦════════════════════════════════════════╗
+║   GPIO    ║   Funktion   ║           Beschreibung                 ║
+╠═══════════╬══════════════╬════════════════════════════════════════╣
+║  GPIO17   ║ Status LED   ║ OnBoard LED (aktiv HIGH)               ║
+║  GPIO32   ║ I²C SCL      ║ Clock für PCA9535 + 4.7kΩ Pull-up     ║
+║  GPIO33   ║ I²C SDA      ║ Daten für PCA9535 + 4.7kΩ Pull-up     ║
+╠═══════════╬══════════════╬════════════════════════════════════════╣
+║  GPIO0    ║ ETH_REFCLK0  ║ 🔒 LAN8720 PHY (reserviert)            ║
+║  GPIO18   ║ ETH_MDIO     ║ 🔒 LAN8720 PHY (reserviert)            ║
+║  GPIO19   ║ ETH_TXD0     ║ 🔒 LAN8720 PHY (reserviert)            ║
+║  GPIO21   ║ ETH_CLK_OUT  ║ 🔒 LAN8720 PHY (reserviert)            ║
+║  GPIO22   ║ ETH_RXD0     ║ 🔒 LAN8720 PHY (reserviert)            ║
+║  GPIO23   ║ ETH_MDC      ║ 🔒 LAN8720 PHY (reserviert)            ║
+║  GPIO25   ║ ETH_TX_EN    ║ 🔒 LAN8720 PHY (reserviert)            ║
+║  GPIO26   ║ ETH_RX_ER    ║ 🔒 LAN8720 PHY (reserviert)            ║
+║  GPIO27   ║ ETH_CRS_DV   ║ 🔒 LAN8720 PHY (reserviert)            ║
+╚═══════════╩══════════════╩════════════════════════════════════════╝
+```
+
+**⚠️ WICHTIG:**
+- GPIO 0, 18-27 sind für Ethernet LAN8720 PHY **Hardware-reserviert**
+- GPIO 12: NIEMALS Pull-up! Boot fail wenn HIGH beim Start
+- GPIO 2: Darf keinen Pull-up beim Programmieren haben
+
+---
+
+## 🔒 LAN8720 PHY Ethernet GPIO Konfiguration
 
 ```
-╔══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
-║                     🔒 LAN8720 PHY ETHERNET - RESERVIERTE GPIO PINS (GEPRÜFT & FUNKTIONIEREND)                                  ║
-║                                      ⚠️  DIESE KONFIGURATION NIEMALS ÄNDERN! ⚠️                                                  ║
-╠══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╣
-║                                                                                                                                  ║
-║  ✅ Konfiguration: ETH.begin()  (ohne Parameter - verwendet WT32-ETH01 Board-Defaults)                                          ║
-║                                                                                                                                  ║
-║  Hardware-reservierte GPIOs vom LAN8720 PHY:                                                                                     ║
-║  ┌──────────────────────────────────────────────────────────────────────────────────────┐                                      ║
-║  │  GPIO0:  ETH_REFCLK0  (50MHz Clock Input)    │  GPIO19: ETH_TXD0      (TX Data 0)    │                                      ║
-║  │  GPIO18: ETH_MDIO     (Management Data I/O)  │  GPIO21: ETH_CLK_OUT   (Clock Out)    │                                      ║
-║  │  GPIO22: ETH_RXD0     (RX Data 0)            │  GPIO23: ETH_MDC       (Management)   │                                      ║
-║  │  GPIO25: ETH_TX_EN    (TX Enable)            │  GPIO26: ETH_RX_ER     (RX Error)     │                                      ║
-║  │  GPIO27: ETH_CRS_DV   (Carrier Sense)        │                                       │                                      ║
-║  └──────────────────────────────────────────────────────────────────────────────────────┘                                      ║
-║                                                                                                                                  ║
-║  🔴 KRITISCH: Diese Pins sind Hardware-gebunden und dürfen NICHT für User-Code verwendet werden!                                ║
-║  🔴 NIEMALS ETH.begin() mit manuellen GPIO-Parametern aufrufen - Board-Defaults verwenden!                                      ║
-║  🔴 Status: Getestet am 30.03.2026 - Web-UI funktioniert - KEINE ÄNDERUNGEN MEHR!                                               ║
-║                                                                                                                                  ║
-╚══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
+╔══════════════════════════════════════════════════════════════════════════╗
+║        🔒 LAN8720 PHY ETHERNET - RESERVIERTE GPIO PINS                   ║
+║              ⚠️  DIESE KONFIGURATION NIEMALS ÄNDERN! ⚠️                  ║
+╠══════════════════════════════════════════════════════════════════════════╣
+║                                                                          ║
+║  ✅ Konfiguration: ETH.begin() ohne Parameter                            ║
+║     → verwendet WT32-ETH01 Board-Defaults                                ║
+║                                                                          ║
+║  Hardware-reservierte GPIOs vom LAN8720 PHY:                             ║
+║  ┌──────────────────────────────────────────────────────┐               ║
+║  │  GPIO0:  ETH_REFCLK0  (50MHz Clock Input)           │               ║
+║  │  GPIO18: ETH_MDIO     (Management Data I/O)         │               ║
+║  │  GPIO19: ETH_TXD0     (TX Data 0)                   │               ║
+║  │  GPIO21: ETH_CLK_OUT  (Clock Out)                   │               ║
+║  │  GPIO22: ETH_RXD0     (RX Data 0)                   │               ║
+║  │  GPIO23: ETH_MDC      (Management Clock)            │               ║
+║  │  GPIO25: ETH_TX_EN    (TX Enable)                   │               ║
+║  │  GPIO26: ETH_RX_ER    (RX Error)                    │               ║
+║  │  GPIO27: ETH_CRS_DV   (Carrier Sense)               │               ║
+║  └──────────────────────────────────────────────────────┘               ║
+║                                                                          ║
+║  🔴 KRITISCH: Diese Pins sind Hardware-gebunden!                         ║
+║  🔴 NIEMALS für User-Code verwenden!                                     ║
+║                                                                          ║
+╚══════════════════════════════════════════════════════════════════════════╝
 ```
 
 **I²C-Adressbelegung:**
@@ -93,158 +173,224 @@
 ┌─────────────┬─────────┬──────────────────────────────────────┐
 │   Adresse   │  Typ    │              Beschreibung            │
 ├─────────────┼─────────┼──────────────────────────────────────┤
-│    0x24     │ PCA9535 │ Relais Board C (R16-R23)             │
+│    0x24     │ PCA9535 │ Relais Board (R16-R23)               │
 └─────────────┴─────────┴──────────────────────────────────────┘
 ```
 
 ---
 
-## 🌐 Netzwerk-Architektur
+## 📡 Features
 
-### 📡 Dual-Netzwerk-Konfiguration
+### Web-Interface
+- 🔌 Relais-Steuerung (An/Aus) für alle 8 Relais
+- ℹ️ System-Informationen (Free Heap, CPU, Flash)
+- 🌐 Netzwerk-Status (IP, MAC, Link Speed)
+- ✏️ Relais-Namen bearbeiten (werden persistent im NVS gespeichert)
+- 📊 Übersichtliches Dashboard mit Karten-Layout
 
-Das System nutzt **zwei getrennte Netzwerk-Interfaces** parallel:
+### OTA Updates
+- 🔐 Sichere Updates über Ethernet
+- 🔑 Passwort-geschützt (siehe `config.h`)
+- 📡 Standard-Port: 3232
+- ⚡ Schnelle Updates ohne USB-Kabel
 
-```
-╔═════════════════════════════════════════════════════════════════╗
-║                    NETZWERK-ARCHITEKTUR                         ║
-╠═════════════════════════════════════════════════════════════════╣
-║                                                                 ║
-║  ┌─────────────────────────────────────────────────────────┐    ║
-║  │  ETHERNET (LAN8720 PHY)                                 │    ║
-║  │  ───────────────────────────────────────────────────    │    ║
-║  │  ✅ Primäres Netzwerk-Interface                         │    ║
-║  │  ✅ Statische IP: 192.168.178.195                       │    ║
-║  │  ✅ OTA Updates (Port 3232)                             │    ║
-║  │  ✅ Webserver (Port 80)                                 │    ║
-║  │  ✅ mDNS: wt32-kg.local                                 │    ║
-║  │                                                         │    ║
-║  │  Zweck: Internet, Home Assistant, Browser-Zugriff       │    ║
-║  └─────────────────────────────────────────────────────────┘    ║
-║                                                                 ║
-║  ┌─────────────────────────────────────────────────────────┐   ║
-║  │  📶 WiFi (ESP32 Radio)                                  │   ║
-║  │  ────────────────────────────────────────────────       │   ║
-║  │  ✅ NUR für ESP-NOW Peer-to-Peer                        │   ║
-║  │  ✅ WIFI_STA Mode mit disconnect()                      │   ║
-║  │  ❌ KEIN Access Point Mode                              │   ║
-║  │  ❌ KEINE Internet-Verbindung über WiFi                 │   ║
-║  │  ❌ KEIN OTA über WiFi                                  │   ║
-║  │                                                          │   ║
-║  │  📋 Zweck: ESP-NOW Gateway für Sensoren/Aktoren        │   ║
-║  └─────────────────────────────────────────────────────────┘   ║
-║                                                                 ║
-╚═════════════════════════════════════════════════════════════════╝
-```
-
-**⚠️ WICHTIG:**
-- **Ethernet** ist das **einzige** Interface für OTA-Updates und Webserver
-- **WiFi** dient **ausschließlich** ESP-NOW (kein IP-Stack)
-- Beide Interfaces können **gleichzeitig** genutzt werden ohne Konflikte
-- Initialisierungsreihenfolge im Code:
-  1. `initNetworking()` → Ethernet, statische IP
-  2. `ArduinoOTA.begin()` → Bindet an Ethernet-Interface
-  3. `initESPNowGateway()` → WiFi.mode(WIFI_STA) für ESP-NOW
+### MQTT (optional)
+- 🏠 Home Assistant Auto-Discovery
+- 🔌 Alle 8 Relais als Switch-Entities
+- ↔️ Bidirektionale Steuerung (Web ↔ MQTT)
+- 💾 Retained Messages für Status-Persistenz
 
 ---
 
-### 📌 Komplette GPIO-Übersicht WT32-ETH01
+## 🏠 Home Assistant Integration
 
-**Alle GPIO-Zuordnungen (jede GPIO nur 1x aufgeführt - keine Redundanzen!):**
+### MQTT Discovery aktivieren
 
-```
-╔══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
-║                            ✅ AKTIVE GPIO-ZUORDNUNGEN (GEPRÜFT & FUNKTIONIEREND - 30.03.2026)                                    ║
-╠═══════════╦══════════════╦════════════════════════════════════════════════════════════════════════════════════════════════════════╣
-║   GPIO    ║   Funktion   ║                              Beschreibung & Status                                                    ║
-╠═══════════╬══════════════╬════════════════════════════════════════════════════════════════════════════════════════════════════════╣
-║           ║              ║                        🟢 USER-GPIO (verfügbar/verwendet)                                             ║
-╠═══════════╬══════════════╬════════════════════════════════════════════════════════════════════════════════════════════════════════╣
-║  GPIO01   ║ TX0/UART     ║ Serial TX (Programming & Debug) - zu PC/USB Adapter                                                ║
-║  GPIO03   ║ RX0/UART     ║ Serial RX (Programming & Debug) - von PC/USB Adapter                                               ║
-║  GPIO02   ║              ║                       ║
-║  GPIO04   ║              ║                                                                                                       ║
-║  GPIO14   ║ RX2          ║ RX2 (zur Komunikation mit DY-HV8F Soundmodul)                                                         ║
-║  GPIO15   ║ TX2          ║ TX2 (zur Komunikation mit DY-HV8F Soundmodul)                                                         ║
-║  GPIO17   ║ Status LED   ║ OnBoard LED (aktiv HIGH) - System-Status Anzeige                                                    ║
-║  GPIO32   ║ I²C SCL      ║ I²C Clock für alle Devices (PCA9535) KEIN Pull-up                            ║
-║  GPIO33   ║ I²C SDA      ║ I²C Data für alle Devices (PCA9535) KEIN Pull-up                             ║
-║  GPIO35   ║   ║                                               ║
-║  GPIO36   ║              ║                 ║
-║  GPIO39   ║              ║                        ║
-╠═══════════╬══════════════╬════════════════════════════════════════════════════════════════════════════════════════════════════════╣
-║           ║              ║                      🔴 ETHERNET-GPIO (Hardware-reserviert - NICHT ändern!)                           ║
-╠═══════════╬══════════════╬════════════════════════════════════════════════════════════════════════════════════════════════════════╣
-║  GPIO00   ║ ETH_REFCLK0  ║ 🔒 LAN8720 PHY - 50MHz Clock Input (Boot Mode beim Flash: LOW!)                                       ║
-║  GPIO18   ║ ETH_MDIO     ║ 🔒 LAN8720 PHY - Management Data I/O                                                                   ║
-║  GPIO19   ║ ETH_TXD0     ║ 🔒 LAN8720 PHY - TX Data 0                                                                             ║
-║  GPIO21   ║ ETH_CLK_OUT  ║ 🔒 LAN8720 PHY - Clock Output                                                                          ║
-║  GPIO22   ║ ETH_RXD0     ║ 🔒 LAN8720 PHY - RX Data 0                                                                             ║
-║  GPIO23   ║ ETH_MDC      ║ 🔒 LAN8720 PHY - Management Clock                                                                      ║
-║  GPIO25   ║ ETH_TX_EN    ║ 🔒 LAN8720 PHY - TX Enable                                                                             ║
-║  GPIO26   ║ ETH_RX_ER    ║ 🔒 LAN8720 PHY - RX Error                                                                              ║
-║  GPIO27   ║ ETH_CRS_DV   ║ 🔒 LAN8720 PHY - Carrier Sense                                                                         ║
-╠═══════════╬══════════════╬════════════════════════════════════════════════════════════════════════════════════════════════════════╣
-║           ║              ║                      ⚠️  BOOT-KRITISCHE GPIO (Vorsicht bei Verwendung!)                               ║
-╠═══════════╬═══════════════════════════════════════════╣
-║  GPIO02   ║ Boot Mode    ║ ⚠️  Darf keinen externen Pull-up beim Programmieren haben - RESERVE                                   ║
-║  GPIO12   ║ Boot Fail    ║ ⚠️  KRITISCH! Boot fail wenn HIGH beim Start - NIEMALS Pull-up verwenden! - RESERVE                   ║
-║  GPIO14   ║ MTDO/PWM     ║ ⚠️  LED Dimmer HW-517 (GPIO14 = MTDO, kann beim Boot Debug-Output ausgeben)                         ║
-╚═══════════╩══════════════╩════════════════════════════════════════════════════════════════════════════════════════════════════════╝
+1. In `src/config.h` MQTT aktivieren:
+```cpp
+#define MQTT_ENABLED
+#define MQTT_SERVER "192.168.178.XXX"  // IP von Home Assistant
+#define MQTT_PORT 1883
+#define MQTT_USER "your_user"          // Optional
+#define MQTT_PASSWORD "your_pass"      // Optional
 ```
 
-**Legende:**
-- 🔒 = Hardware-reserviert (LAN8720 PHY) - NIEMALS für User-Code verwenden!
-- ⚠️ = Boot-kritisch - nur mit Vorsicht verwenden
+2. Projekt neu kompilieren und flashen
 
+3. In Home Assistant erscheinen automatisch:
+   - 8 Switch-Entities: `switch.relay_16` bis `switch.relay_23`
+   - Mit den konfigurierten Namen aus dem Web-Interface
+   - Gruppiert unter dem Device "WT32 EG Controller"
 
+### MQTT Topics
 
-**Wichtige Verbindungshinweise:**
-- **Separate 5V Versorgung** für PCA9535 Relais Board (je ~100mA)
+**Status Topics (retained):**
+```
+wt32eg/relay/16/state
+wt32eg/relay/17/state
+...
+wt32eg/relay/23/state
+```
 
-**UART Adapter Verbindung (zum Debuggen/Flashen):**
-- **TX (GPIO01)** → CP2102/TTL Adapter **RXD** Pin
-- **RX (GPIO03)** → CP2102/TTL Adapter **TXD** Pin
-- **GND** → CP2102/TTL Adapter **GND** Pin
-- **3.3V** → CP2102/TTL Adapter **3.3V** Pin (optional)
-- ⚠️ GPIO01/GPIO03 sind Boot-Strapping-Pins - Vorsicht beim Anschluss während Boot!
+**Command Topics:**
+```
+wt32eg/relay/16/set
+wt32eg/relay/17/set
+...
+wt32eg/relay/23/set
+```
 
-
-## 🌐 Webserver-Bedienung
-Das System bietet eine intuitive Web-Oberfläche zur Steuerung aller angeschlossenen Geräte:
-
-**Zugriff:** `http://[IP-Adresse-des-WT32]/`
-
-**Funktionen:**
-- **[Einzelsteuerung](src/main.cpp#L241)** aller 8 Relais
-- **[Live-Status-Anzeige](src/main.cpp#L224)** (EIN/AUS)
-- **[Toggle-Funktion](src/main.cpp#L241)** per Klick
-
-### 📋 Relais-Zuordnung
-- **[Relaisnamen Array](src/main.cpp#L70)** - Übersicht aller 8 Relais mit Beschreibung
+**Payload:** `ON` oder `OFF`
 
 ---
 
-**Referenz WebGUI Design:**  
-https://werner.rothschopf.net/microcontroller/202401_esp32_wt32_eth01_en.htm
+## 🛠️ Entwicklung
 
+### PlatformIO Umgebungen
 
+- **`wt32-eth01`**: Standard-Upload via USB
+  ```bash
+  pio run -e wt32-eth01 --target upload
+  ```
 
+- **`wt32-eth01-ota`**: OTA-Upload über Ethernet
+  ```bash
+  # IP-Adresse in platformio.ini anpassen, dann:
+  pio run -e wt32-eth01-ota --target upload
+  ```
 
-## 🔧 Flashen
+### Serial Monitor
 
-Manuelles Flashen
-🔌 **Verkabelung**
+```bash
+pio device monitor -e wt32-eth01
+```
 
-| WT32-ETH01 | CP2102 | Beschreibung |
-|------------|--------|--------------|
-| 3V3        | 3.3V   | Stromversorgung |
-| GND        | GND    | Masse |
-| TX0        | RXD    | Daten zum PC |
-| RX0        | TXD    | Daten vom PC |
-| EN         | RTS    | als Reset genutzt (muss man an der Seite anlöten / siehe Bild) |
-| IO0        | CTS    | DTR oder DTS |
+Ausgabe beim Boot:
+```
+╔══════════════════════════════════════════════════════════╗
+║       WT32_EG - Smart Home Controller (Ethernet)       ║
+║                    Version 1.0                          ║
+╚══════════════════════════════════════════════════════════╝
 
+📡 I²C Bus initialisiert (SDA=GPIO33, SCL=GPIO32)
+💾 Preferences geladen
+🔌 Initialisiere PCA9535 Relais Board...
+✅ PCA9535 @ 0x24 gefunden (8 Relais: R16-R23)
+   Alle Relais initialisiert (AUS)
 
+=== Network Setup (Ethernet Only) ===
+✅ Ethernet Kabel erkannt
+✅ DHCP IP-Adresse erhalten
+   IP: 192.168.178.196
+   MAC: XX:XX:XX:XX:XX:XX
+   Hostname: wt32-eg
 
-<img src="pictures/WT32_UART.jpg" alt="WT32 Flash Setup" width="60%">
+╔═══════════════════════════════════════╗
+║  WEB-INTERFACE: http://192.168.178.196  ║
+╚═══════════════════════════════════════╝
+
+✅ mDNS gestartet: http://wt32-eg.local
+✅ OTA Update aktiviert
+✅ Webserver gestartet auf Port 80
+
+╔══════════════════════════════════════════════════════════╗
+║                  🚀 SYSTEM BEREIT! 🚀                    ║
+╚══════════════════════════════════════════════════════════╝
+```
+
+### Bibliotheken
+
+- **`Adafruit PCA9535`**: Relais Board Steuerung (I²C GPIO Expander)
+- **`PubSubClient`**: MQTT Client (optional für Home Assistant)
+
+### Projektstruktur
+
+```
+WT32_EG/
+├── platformio.ini         # PlatformIO Konfiguration
+├── config.h.example       # Konfigurations-Vorlage
+├── src/
+│   ├── main.cpp          # Hauptprogramm
+│   ├── config.h          # Projekt-Konfiguration (nicht in Git)
+│   └── network.cpp       # Ethernet Netzwerk-Setup
+├── include/              # Header-Dateien
+├── lib/                  # Projekt-spezifische Libraries
+├── test/                 # Unit Tests
+└── pictures/             # Hardware-Bilder für README
+```
+
+---
+
+## 🔧 Troubleshooting
+
+### PCA9535 nicht gefunden (0x24)
+
+Prüfe:
+- I²C-Verkabelung (SDA → GPIO33, SCL → GPIO32)
+- 4.7kΩ Pull-up Widerstände auf SDA und SCL
+- Adresse 0x24 korrekt konfiguriert (A2 gelötet, A0+A1 offen)
+- 5V Spannungsversorgung am Relais Board
+
+### Keine Ethernet-Verbindung
+
+Prüfe:
+- Ethernet-Kabel eingesteckt und funktionsfähig
+- Router/Switch erreichbar
+- DHCP aktiv oder statische IP korrekt konfiguriert
+- GPIO 0, 18-27 nicht anderweitig verwendet
+
+### OTA funktioniert nicht
+
+Prüfe:
+- IP-Adresse in `platformio.ini` korrekt
+- OTA-Passwort in `src/config.h` stimmt überein
+- Firewall erlaubt Port 3232
+- WT32 ist über Ethernet erreichbar
+
+### Web-Interface nicht erreichbar
+
+Prüfe:
+- Serielle Ausgabe für IP-Adresse
+- mDNS funktioniert: `http://wt32-eg.local`
+- Ping zum WT32: `ping 192.168.178.XXX`
+- Im gleichen Netzwerk/VLAN
+
+---
+
+## 📝 Lizenz
+
+Siehe [LICENSE](LICENSE)
+
+---
+
+## 🔗 Verwandte Projekte
+
+- **[WT32_KG](https://github.com/heimbastler/WT32_KG)** - Komplexere Version mit:
+  - 3x PCA9535 Relais Boards (24 Relais)
+  - MPR121 Touch-Sensoren
+  - MCP23017 Input-Expander
+  - DS18B20 Temperatursensoren
+  - LED & AC Dimmer
+  - ESP-NOW Gateway
+  - Cover/Rollo Steuerung
+
+---
+
+## 📸 Screenshots
+
+### Web-Interface Dashboard
+![Dashboard](pictures/web-interface-dashboard.png)
+
+### System-Informationen
+![Info](pictures/web-interface-info.png)
+
+### Home Assistant Integration
+![HA](pictures/home-assistant-integration.png)
+
+---
+
+## 🙏 Danksagung
+
+- **Adafruit** für die PCA9535 Library
+- **Nick O'Leary** für die PubSubClient MQTT Library
+- Basierend auf dem [WT32_KG Projekt](https://github.com/heimbastler/WT32_KG)

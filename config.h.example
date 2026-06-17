@@ -1,0 +1,55 @@
+#ifndef CONFIG_H
+#define CONFIG_H
+
+// ╔══════════════════════════════════════════════════════════════════════════════╗
+// ║                      WT32-EG KONFIGURATION (ETHERNET ONLY)                   ║
+// ║                                                                              ║
+// ║  📋 ANLEITUNG:                                                               ║
+// ║  1. Kopiere diese Datei nach src/config.h                                    ║
+// ║  2. Passe die Einstellungen unten an                                         ║
+// ║  3. Kompiliere und flashe das Projekt                                        ║
+// ╚══════════════════════════════════════════════════════════════════════════════╝
+
+// ======================================================
+// ETHERNET KONFIGURATION
+// ======================================================
+
+// --- Hostname für DHCP/mDNS ---
+#define HOSTNAME "wt32-eg"
+
+// --- Ethernet IP Konfiguration ---
+// OPTION 1: DHCP (automatisch vom Router) - EMPFOHLEN
+// Einfach ETH_USE_STATIC_IP auskommentiert lassen
+// Die IP-Adresse wird im Serial Monitor angezeigt: ETH IP: xxx.xxx.xxx.xxx
+
+// OPTION 2: Statische IP (feste Adresse)
+// Aktiviere die nächste Zeile für statische IP:
+// #define ETH_USE_STATIC_IP
+
+#ifdef ETH_USE_STATIC_IP
+  #define ETH_STATIC_IP IPAddress(192, 168, 178, 196)
+  #define ETH_GATEWAY   IPAddress(192, 168, 178, 1)
+  #define ETH_SUBNET    IPAddress(255, 255, 255, 0)
+#endif
+
+// ======================================================
+// OTA UPDATE PASSWORT
+// ======================================================
+#define OTA_PASSWORD "WT32_SecureOTA_2024"
+
+// ======================================================
+// MQTT KONFIGURATION (optional für Home Assistant)
+// ======================================================
+// Aktiviere die nächste Zeile für MQTT-Support:
+// #define MQTT_ENABLED
+
+#ifdef MQTT_ENABLED
+  #define MQTT_SERVER "192.168.178.XXX"    // IP des MQTT Brokers (z.B. Home Assistant)
+  #define MQTT_PORT 1883
+  #define MQTT_USER "your_mqtt_user"       // MQTT Benutzername (leer lassen wenn keine Auth)
+  #define MQTT_PASSWORD "your_mqtt_pass"   // MQTT Passwort
+  #define MQTT_BASE_TOPIC "wt32eg"         // Base Topic für alle MQTT Messages
+  #define MQTT_DISCOVERY_PREFIX "homeassistant"  // Home Assistant Discovery Prefix
+#endif
+
+#endif // CONFIG_H
