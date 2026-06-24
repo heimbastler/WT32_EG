@@ -34,7 +34,7 @@
 #include <Preferences.h>
 #include <Adafruit_PCA9535.h>
 #include <time.h>
-#include <DYPlayerArduino.h>
+#include <SolarCalculator.h>
 
 #ifdef MQTT_ENABLED
   #include <PubSubClient.h>
@@ -51,6 +51,9 @@ void handleHome();
 void handleToggle();
 void handleInfo();
 void handleTime();
+void handleSaveTime();
+void handleSaveLocation();
+void handleDeleteTime();
 void handleHTTP();
 void handleSound();
 void handlePlaySound();
@@ -76,16 +79,56 @@ void toggleRelay(int index);
 // ---------- Status LED ----------
 #define STATUS_LED_PIN 17
 
-// ---------- DY-HV8F Sound Module ----------
+// ---------- DY-HV8F Sound Module (Direct UART) ----------
 #define SOUND_RX 14  // ESP32 RX ← TX vom DY-HV8F
 #define SOUND_TX 15  // ESP32 TX → RX vom DY-HV8F
 HardwareSerial SoundSerial(2);
-DY::Player player;
+
+// DY-HV8F Direkte UART-Befehle (basierend auf gemini2.py)
+void sendDYCommand(uint8_t* cmd, size_t len);
+void playTrackByIndex(uint16_t track);
+void setPlayerVolume(uint8_t volume);
+void pausePlayer();
+void stopPlayer();
+void nextTrack();
+void previousTrack();
 
 // ---------- NTP Configuration (Berlin) ----------
-const char* ntpServer = "pool.ntp.org";
+String ntpServer = "pool.ntp.org";
 const long gmtOffset_sec = 3600;      // GMT+1
 const int daylightOffset_sec = 3600;  // +1h DST
+
+// ---------- Standort (für Sonnenberechnung, konfigurierbar) ----------
+double locationLatitude = 52.520008;   // Berlin
+double locationLongitude = 13.404954;
+const int UTC_OFFSET = 1;  // Berlin ist UTC+1 (Winter)
+
+// ---------- Solar Timer Konfiguration ----------
+struct SolarTimer {
+  bool active;
+  uint8_t eventType;  // 0=Sonnenaufgang, 1=Sonnenuntergang, 2=Absolute Zeit
+  int32_t deltaSeconds;  // -10799 bis +10799 Sekunden (± 02:59:59) für Solar-Events
+  uint8_t absoluteHour;   // 0-23 für absolute Zeit
+  uint8_t absoluteMinute; // 0-59 für absolute Zeit
+  uint8_t absoluteSecond; // 0-59 für absolute Zeit
+  uint8_t relayNum;   // 16-23 für R16-R23
+  bool action;        // true=ON, false=OFF
+  bool triggered;     // Verhindert mehrfaches Auslösen
+};
+
+#define MAX_SOLAR_TIMERS 10
+SolarTimer solarTimers[MAX_SOLAR_TIMERS];
+
+// Aktuelle Sonnenzeiten (täglich neu berechnet)
+struct SunTimes {
+  int sunriseHour;
+  int sunriseMinute;
+  int sunsetHour;
+  int sunsetMinute;
+  bool valid;
+};
+SunTimes todaySunTimes = {0, 0, 0, 0, false};
+int lastCalculatedDay = -1;
 
 // ---------- PCA9535 Adresse für Relais ----------
 Adafruit_PCA9535 pcaRel = Adafruit_PCA9535(); // RelaisBoard: 0x24
@@ -229,6 +272,59 @@ void setup() {
     }
   }
   
+  // Solar-Timer aus NVS laden
+  for (int i = 0; i < MAX_SOLAR_TIMERS; i++) {
+    String key = "solar_" + String(i);
+    String savedTimer = preferences.getString(key.c_str(), "");
+    if (savedTimer.length() > 0) {
+      // Format: eventType,data,relayNum,action
+      // data = deltaSeconds für Solar-Events oder HH:MM:SS für absolute Zeit
+      int c1 = savedTimer.indexOf(',');
+      int c2 = savedTimer.indexOf(',', c1 + 1);
+      int c3 = savedTimer.indexOf(',', c2 + 1);
+      if (c1 > 0 && c2 > c1 && c3 > c2) {
+        solarTimers[i].eventType = savedTimer.substring(0, c1).toInt();
+        String dataStr = savedTimer.substring(c1 + 1, c2);
+        solarTimers[i].relayNum = savedTimer.substring(c2 + 1, c3).toInt();
+        solarTimers[i].action = savedTimer.substring(c3 + 1).toInt() == 1;
+        solarTimers[i].active = true;
+        solarTimers[i].triggered = false;
+        
+        if (solarTimers[i].eventType == 2) {
+          // Absolute Zeit: HH:MM:SS
+          int colon1 = dataStr.indexOf(':');
+          int colon2 = dataStr.indexOf(':', colon1 + 1);
+          if (colon1 > 0 && colon2 > colon1) {
+            solarTimers[i].absoluteHour = dataStr.substring(0, colon1).toInt();
+            solarTimers[i].absoluteMinute = dataStr.substring(colon1 + 1, colon2).toInt();
+            solarTimers[i].absoluteSecond = dataStr.substring(colon2 + 1).toInt();
+            Serial.printf("💾 Zeit-Timer geladen: %02d:%02d:%02d -> R%d %s\n",
+                          solarTimers[i].absoluteHour, solarTimers[i].absoluteMinute, solarTimers[i].absoluteSecond,
+                          solarTimers[i].relayNum, solarTimers[i].action ? "ON" : "OFF");
+          }
+        } else {
+          // Solar-Event mit deltaSeconds
+          solarTimers[i].deltaSeconds = dataStr.toInt();
+          String eventName = (solarTimers[i].eventType == 0) ? "Sonnenaufgang" : "Sonnenuntergang";
+          int hours = abs(solarTimers[i].deltaSeconds) / 3600;
+          int minutes = (abs(solarTimers[i].deltaSeconds) % 3600) / 60;
+          int seconds = abs(solarTimers[i].deltaSeconds) % 60;
+          Serial.printf("💾 Solar-Timer geladen: %s %c%02d:%02d:%02d -> R%d %s\n",
+                        eventName.c_str(), solarTimers[i].deltaSeconds >= 0 ? '+' : '-',
+                        hours, minutes, seconds, solarTimers[i].relayNum,
+                        solarTimers[i].action ? "ON" : "OFF");
+        }
+      }
+    }
+  }
+  
+  // Standort und NTP aus Preferences laden
+  locationLatitude = preferences.getDouble("location_lat", 52.520008);
+  locationLongitude = preferences.getDouble("location_lon", 13.404954);
+  ntpServer = preferences.getString("ntp_server", "pool.ntp.org");
+  Serial.printf("💾 Standort geladen: %.6f°N, %.6f°E\n", locationLatitude, locationLongitude);
+  Serial.println("💾 NTP-Server: " + ntpServer);
+  
   // --- PCA9535 Relais Board Init ---
   Serial.println("🔌 Initialisiere PCA9535 Relais Board...");
   if (!pcaRel.begin(0x24)) {
@@ -289,14 +385,14 @@ void setup() {
   Serial.println("✅ OTA Update aktiviert");
   
   // --- NTP Init (Berlin) ---
-  configTime(gmtOffset_sec, daylightOffset_sec, ntpServer);
-  Serial.println("✅ NTP konfiguriert (Berlin, GMT+1)");
+  configTime(gmtOffset_sec, daylightOffset_sec, ntpServer.c_str());
+  Serial.println("✅ NTP konfiguriert (" + ntpServer + ", GMT+1)");
   
   // --- Sound Player Init ---
   SoundSerial.begin(9600, SERIAL_8N1, SOUND_RX, SOUND_TX);
-  player.begin();
-  player.setVolume(15); // 0-30
-  Serial.println("✅ DY-HV8F Sound Player initialisiert (GPIO14/15)");
+  delay(100);
+  setPlayerVolume(15); // 0-30
+  Serial.println("✅ DY-HV8F Sound Player initialisiert (GPIO14/15, 9600 Baud)");
   
 #ifdef MQTT_ENABLED
   // --- MQTT Init ---
@@ -319,6 +415,9 @@ void setup() {
   server.on("/toggle", handleToggle);
   server.on("/info", handleInfo);
   server.on("/time", handleTime);
+  server.on("/savetime", handleSaveTime);
+  server.on("/savelocation", handleSaveLocation);
+  server.on("/deletetime", handleDeleteTime);
   server.on("/http", handleHTTP);
   server.on("/sound", handleSound);
   server.on("/playsound", handlePlaySound);
@@ -363,6 +462,137 @@ void setup() {
 }
 
 // ======================================================
+// SOLAR TIMER FUNKTIONEN
+// ======================================================
+void calculateSunTimes() {
+  time_t now;
+  struct tm timeinfo;
+  if (!getLocalTime(&timeinfo)) {
+    Serial.println("⚠️ Konnte Zeit nicht abrufen für Sonnenberechnung");
+    return;
+  }
+  
+  int currentDay = timeinfo.tm_mday;
+  
+  // Nur einmal pro Tag berechnen
+  if (currentDay == lastCalculatedDay && todaySunTimes.valid) {
+    return;
+  }
+  
+  int year = timeinfo.tm_year + 1900;
+  int month = timeinfo.tm_mon + 1;
+  int day = timeinfo.tm_mday;
+  
+  // Sonnenauf- und -untergang berechnen (mit konfigurierbarem Standort)
+  double transit, sunrise, sunset;
+  calcSunriseSunset(year, month, day, locationLatitude, locationLongitude, transit, sunrise, sunset);
+  
+  // In Stunden und Minuten umwandeln (Solar Calculator liefert Dezimalstunden UTC)
+  double sunriseLocal = sunrise + UTC_OFFSET;
+  double sunsetLocal = sunset + UTC_OFFSET;
+  
+  // Overflow-Korrektur
+  if (sunriseLocal >= 24.0) sunriseLocal -= 24.0;
+  if (sunriseLocal < 0.0) sunriseLocal += 24.0;
+  if (sunsetLocal >= 24.0) sunsetLocal -= 24.0;
+  if (sunsetLocal < 0.0) sunsetLocal += 24.0;
+  
+  todaySunTimes.sunriseHour = (int)sunriseLocal;
+  todaySunTimes.sunriseMinute = (int)((sunriseLocal - todaySunTimes.sunriseHour) * 60);
+  todaySunTimes.sunsetHour = (int)sunsetLocal;
+  todaySunTimes.sunsetMinute = (int)((sunsetLocal - todaySunTimes.sunsetHour) * 60);
+  todaySunTimes.valid = true;
+  lastCalculatedDay = currentDay;
+  
+  Serial.printf("☀️ Sonnenzeiten heute: Aufgang %02d:%02d, Untergang %02d:%02d\n",
+                todaySunTimes.sunriseHour, todaySunTimes.sunriseMinute,
+                todaySunTimes.sunsetHour, todaySunTimes.sunsetMinute);
+}
+
+void checkSolarTimers() {
+  time_t now;
+  struct tm timeinfo;
+  if (!getLocalTime(&timeinfo)) return;
+  
+  int currentHour = timeinfo.tm_hour;
+  int currentMinute = timeinfo.tm_min;
+  int currentSecond = timeinfo.tm_sec;
+  int currentTotalSeconds = currentHour * 3600 + currentMinute * 60 + currentSecond;
+  int currentDay = timeinfo.tm_mday;
+  
+  // Reset triggered-Flags bei neuem Tag
+  static int lastCheckedDay = -1;
+  if (currentDay != lastCheckedDay) {
+    for (int i = 0; i < MAX_SOLAR_TIMERS; i++) {
+      solarTimers[i].triggered = false;
+    }
+    lastCheckedDay = currentDay;
+    todaySunTimes.valid = false; // Neu berechnen
+  }
+  
+  // Timer prüfen
+  for (int i = 0; i < MAX_SOLAR_TIMERS; i++) {
+    if (!solarTimers[i].active || solarTimers[i].triggered) continue;
+    
+    int targetTotalSeconds;
+    
+    if (solarTimers[i].eventType == 2) {
+      // Absolute Zeit
+      targetTotalSeconds = solarTimers[i].absoluteHour * 3600 + 
+                          solarTimers[i].absoluteMinute * 60 + 
+                          solarTimers[i].absoluteSecond;
+    } else {
+      // Solar-Event
+      if (!todaySunTimes.valid) continue;
+      
+      // Basis-Zeit ermitteln
+      int targetHour, targetMinute;
+      if (solarTimers[i].eventType == 0) {
+        // Sonnenaufgang
+        targetHour = todaySunTimes.sunriseHour;
+        targetMinute = todaySunTimes.sunriseMinute;
+      } else {
+        // Sonnenuntergang
+        targetHour = todaySunTimes.sunsetHour;
+        targetMinute = todaySunTimes.sunsetMinute;
+      }
+      
+      // Basis in Sekunden + Delta
+      targetTotalSeconds = targetHour * 3600 + targetMinute * 60 + solarTimers[i].deltaSeconds;
+      
+      // Overflow/Underflow behandeln
+      if (targetTotalSeconds < 0) targetTotalSeconds += 86400;
+      if (targetTotalSeconds >= 86400) targetTotalSeconds -= 86400;
+    }
+    
+    // Prüfen ob es Zeit ist (±5 Sekunden Toleranz)
+    if (abs(currentTotalSeconds - targetTotalSeconds) <= 5) {
+      // Timer auslösen
+      int relayIdx = solarTimers[i].relayNum - 16;
+      if (relayIdx >= 0 && relayIdx < 8) {
+        setRelay(relayIdx, solarTimers[i].action);
+        solarTimers[i].triggered = true;
+        
+        if (solarTimers[i].eventType == 2) {
+          Serial.printf("⏰ Zeit-Timer ausgelöst: %02d:%02d:%02d -> R%d %s\n",
+                        solarTimers[i].absoluteHour, solarTimers[i].absoluteMinute, solarTimers[i].absoluteSecond,
+                        solarTimers[i].relayNum, solarTimers[i].action ? "ON" : "OFF");
+        } else {
+          String eventName = (solarTimers[i].eventType == 0) ? "Sonnenaufgang" : "Sonnenuntergang";
+          int hours = abs(solarTimers[i].deltaSeconds) / 3600;
+          int minutes = (abs(solarTimers[i].deltaSeconds) % 3600) / 60;
+          int seconds = abs(solarTimers[i].deltaSeconds) % 60;
+          Serial.printf("🌅 Solar-Timer ausgelöst: %s %c%02d:%02d:%02d -> R%d %s\n",
+                        eventName.c_str(), solarTimers[i].deltaSeconds >= 0 ? '+' : '-',
+                        hours, minutes, seconds, solarTimers[i].relayNum,
+                        solarTimers[i].action ? "ON" : "OFF");
+        }
+      }
+    }
+  }
+}
+
+// ======================================================
 // LOOP
 // ======================================================
 void loop() {
@@ -388,7 +618,91 @@ void loop() {
     }
   }
   
+  // Solar-Timer prüfen (alle 60 Sekunden)
+  static unsigned long lastSolarCheck = 0;
+  if (millis() - lastSolarCheck >= 60000) {
+    calculateSunTimes();
+    checkSolarTimers();
+    lastSolarCheck = millis();
+  }
+  
   delay(10);
+}
+
+// ======================================================
+// DY-HV8F SOUND MODULE FUNKTIONEN (Direct UART)
+// ======================================================
+// Basierend auf gemini2.py - Funktionierende UART-Befehle
+
+void sendDYCommand(uint8_t* cmd, size_t len) {
+  if (!SoundSerial) return;
+  SoundSerial.write(cmd, len);
+  
+  // Debug-Ausgabe
+  Serial.print("🔊 DY-HV8F → ");
+  for (size_t i = 0; i < len; i++) {
+    Serial.printf("0x%02X ", cmd[i]);
+  }
+  Serial.println();
+}
+
+void playTrackByIndex(uint16_t track) {
+  // Befehl 0x07: Play Track by Index
+  // Format: 0xAA 0x07 0x02 [HIGH_BYTE] [LOW_BYTE] [CHECKSUM]
+  uint8_t high_byte = (track >> 8) & 0xFF;
+  uint8_t low_byte = track & 0xFF;
+  uint8_t cmd[6] = {0xAA, 0x07, 0x02, high_byte, low_byte, 0x00};
+  
+  // Checksumme berechnen
+  uint8_t checksum = 0;
+  for (int i = 0; i < 5; i++) {
+    checksum += cmd[i];
+  }
+  cmd[5] = checksum & 0xFF;
+  
+  sendDYCommand(cmd, 6);
+}
+
+void setPlayerVolume(uint8_t volume) {
+  // Befehl 0x13: Set Volume (0-30)
+  // Format: 0xAA 0x13 0x01 [VOLUME] [CHECKSUM]
+  if (volume > 30) volume = 30;
+  
+  uint8_t cmd[5] = {0xAA, 0x13, 0x01, volume, 0x00};
+  
+  // Checksumme berechnen
+  uint8_t checksum = 0xAA + 0x13 + 0x01 + volume;
+  cmd[4] = checksum & 0xFF;
+  
+  sendDYCommand(cmd, 5);
+}
+
+void pausePlayer() {
+  // Befehl 0x03: Pause
+  // Format: 0xAA 0x03 0x00 0xAD
+  uint8_t cmd[4] = {0xAA, 0x03, 0x00, 0xAD};
+  sendDYCommand(cmd, 4);
+}
+
+void stopPlayer() {
+  // Befehl 0x04: Stop
+  // Format: 0xAA 0x04 0x00 0xAE
+  uint8_t cmd[4] = {0xAA, 0x04, 0x00, 0xAE};
+  sendDYCommand(cmd, 4);
+}
+
+void nextTrack() {
+  // Befehl 0x06: Next Track
+  // Format: 0xAA 0x06 0x00 0xB0
+  uint8_t cmd[4] = {0xAA, 0x06, 0x00, 0xB0};
+  sendDYCommand(cmd, 4);
+}
+
+void previousTrack() {
+  // Befehl 0x05: Previous Track
+  // Format: 0xAA 0x05 0x00 0xAF
+  uint8_t cmd[4] = {0xAA, 0x05, 0x00, 0xAF};
+  sendDYCommand(cmd, 4);
 }
 
 // ======================================================
@@ -655,14 +969,432 @@ void handleSaveName() {
 void handleTime() {
   String html = getHTMLHeader("time");
   
-  html += "<h3>⏰ Zeitsteuerung</h3>";
+  html += "<h3>⏰ Zeitsteuerung (Solar-Timer)</h3>";
   html += "<div class='card'>";
-  html += "<p style='color:#aaa;'>Feature in Entwicklung...</p>";
-  html += "<p>Hier können Relais zeitgesteuert geschaltet werden.</p>";
+  html += "<p style='color:#1fa3ec;'><b>ℹ️ Info:</b> Steuere Relais basierend auf Sonnenauf-/untergang mit Zeitversatz.</p>";
+  html += "<p style='font-size:0.9em;color:#aaa;'><b>Standort:</b> Berlin (52.52°N, 13.40°E) • <b>NTP:</b> " + String(ntpServer) + "</p>";
+  
+  // Aktuelle Zeit anzeigen
+  time_t now;
+  struct tm timeinfo;
+  if (getLocalTime(&timeinfo)) {
+    char timeStr[64];
+    strftime(timeStr, sizeof(timeStr), "%d.%m.%Y %H:%M:%S", &timeinfo);
+    html += "<p style='font-size:0.9em;'><b>Aktuelle Zeit:</b> " + String(timeStr) + "</p>";
+  } else {
+    html += "<p style='color:#d43535;'><b>⚠️ Zeit nicht synchronisiert!</b> Warte auf NTP...</p>";
+  }
+  
+  // Sonnenzeiten anzeigen
+  if (todaySunTimes.valid) {
+    char sunStr[128];
+    sprintf(sunStr, "<b>☀️ Heute:</b> Aufgang %02d:%02d Uhr, Untergang %02d:%02d Uhr",
+            todaySunTimes.sunriseHour, todaySunTimes.sunriseMinute,
+            todaySunTimes.sunsetHour, todaySunTimes.sunsetMinute);
+    html += "<p style='font-size:0.9em;'>" + String(sunStr) + "</p>";
+  }
   html += "</div>";
+  
+  // Formular zum Hinzufügen neuer Solar-Timer
+  html += "<h4>➕ Neuen Solar-Timer erstellen</h4>";
+  html += "<div class='card'>";
+  html += "<form id='timeForm'>";
+  html += "<table style='width:100%;'>";
+  html += "<tr>";
+  html += "<td style='width:30%;'><b>Event:</b></td>";
+  html += "<td><select id='event' name='event' onchange='toggleTimeFields()' style='width:100%;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;'>";
+  html += "<option value='0'>Sonnenaufgang</option>";
+  html += "<option value='1'>Sonnenuntergang</option>";
+  html += "<option value='2'>Zeit</option>";
+  html += "</select></td>";
+  html += "</tr>";
+  
+  // Zeitversatz für Solar-Events (HH:MM:SS)
+  html += "<tr id='deltaRow'>";
+  html += "<td><b>Zeitversatz:</b></td>";
+  html += "<td>";
+  html += "<select id='deltaSign' style='width:50px;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;'>";
+  html += "<option value='+'>+</option>";
+  html += "<option value='-'>-</option>";
+  html += "</select> ";
+  html += "<input type='number' id='deltaHH' min='0' max='2' value='0' style='width:50px;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;'>:";
+  html += "<input type='number' id='deltaMM' min='0' max='59' value='0' style='width:50px;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;'>:";
+  html += "<input type='number' id='deltaSS' min='0' max='59' value='0' style='width:50px;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;'>";
+  html += "</td>";
+  html += "</tr>";
+  html += "<tr id='deltaInfo'><td colspan='2' style='padding:5px;font-size:0.85em;color:#888;'>Negativ = früher, Positiv = später (max. ±02:59:59)</td></tr>";
+  
+  // Absolute Zeit für Zeit-Event
+  html += "<tr id='timeRow' style='display:none;'>";
+  html += "<td><b>Uhrzeit:</b></td>";
+  html += "<td>";
+  html += "<input type='number' id='timeHH' min='0' max='23' value='12' style='width:50px;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;'>:";
+  html += "<input type='number' id='timeMM' min='0' max='59' value='0' style='width:50px;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;'>:";
+  html += "<input type='number' id='timeSS' min='0' max='59' value='0' style='width:50px;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;'>";
+  html += "</td>";
+  html += "</tr>";
+  html += "<tr id='timeInfo' style='display:none;'><td colspan='2' style='padding:5px;font-size:0.85em;color:#888;'>Format: HH:MM:SS (00:00:00 - 23:59:59)</td></tr>";
+  
+  html += "<tr>";
+  html += "<td><b>Relais:</b></td>";
+  html += "<td><select id='relay' name='relay' style='width:100%;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;'>";
+  for (int i = 0; i < 8; i++) {
+    html += "<option value='" + String(i + 16) + "'>R" + String(i + 16) + " - " + relayNames[i] + "</option>";
+  }
+  html += "</select></td>";
+  html += "</tr>";
+  html += "<tr>";
+  html += "<td><b>Aktion:</b></td>";
+  html += "<td><select id='action' name='action' style='width:100%;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;'>";
+  html += "<option value='1'>Einschalten (ON)</option>";
+  html += "<option value='0'>Ausschalten (OFF)</option>";
+  html += "</select></td>";
+  html += "</tr>";
+  html += "<tr>";
+  html += "<td colspan='2' style='text-align:center;padding-top:15px;'>";
+  html += "<button type='submit' class='btn btn-on' style='padding:10px 30px;'>Speichern</button>";
+  html += "</td>";
+  html += "</tr>";
+  html += "</table>";
+  html += "</form>";
+  html += "</div>";
+  
+  // Standort-Konfiguration
+  html += "<h4>📍 Standort & NTP</h4>";
+  html += "<div class='card'>";
+  html += "<form id='locationForm'>";
+  html += "<table style='width:100%;'>";
+  html += "<tr>";
+  html += "<td style='width:30%;'><b>Breitengrad:</b></td>";
+  String latStr = String(locationLatitude, 6);
+  html += "<td><input type='number' id='lat' name='lat' step='0.000001' value='" + latStr + "' style='width:100%;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;'></td>";
+  html += "</tr>";
+  html += "<tr>";
+  html += "<td><b>Längengrad:</b></td>";
+  String lonStr = String(locationLongitude, 6);
+  html += "<td><input type='number' id='lon' name='lon' step='0.000001' value='" + lonStr + "' style='width:100%;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;'></td>";
+  html += "</tr>";
+  html += "<tr>";
+  html += "<td><b>NTP-Server:</b></td>";
+  html += "<td><input type='text' id='ntp' name='ntp' value='" + ntpServer + "' style='width:100%;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;'></td>";
+  html += "</tr>";
+  html += "<tr><td colspan='2' style='padding:5px;font-size:0.85em;color:#888;'>z.B. pool.ntp.org, time.google.com, de.pool.ntp.org</td></tr>";
+  html += "<tr>";
+  html += "<td colspan='2' style='text-align:center;padding-top:10px;'>";
+  html += "<button type='submit' class='btn btn-on' style='padding:8px 25px;'>Speichern</button>";
+  html += "</td>";
+  html += "</tr>";
+  html += "</table>";
+  html += "</form>";
+  html += "</div>";
+  
+  // Bestehende Timer anzeigen
+  html += "<h4>📋 Konfigurierte Solar-Timer</h4>";
+  html += "<div class='card'>";
+  html += "<table style='width:100%;'>";
+  html += "<tr style='border-bottom:2px solid #4e5361;'><th>Event</th><th>Zeit</th><th>Relais</th><th>Aktion</th><th>Löschen</th></tr>";
+  
+  bool hasTimer = false;
+  for (int i = 0; i < MAX_SOLAR_TIMERS; i++) {
+    if (solarTimers[i].active) {
+      hasTimer = true;
+      String eventName, timeStr;
+      
+      if (solarTimers[i].eventType == 2) {
+        eventName = "⏰ Zeit";
+        char timeBuffer[9];
+        sprintf(timeBuffer, "%02d:%02d:%02d", solarTimers[i].absoluteHour, solarTimers[i].absoluteMinute, solarTimers[i].absoluteSecond);
+        timeStr = String(timeBuffer);
+      } else {
+        eventName = (solarTimers[i].eventType == 0) ? "🌅 Aufgang" : "🌇 Untergang";
+        int hours = abs(solarTimers[i].deltaSeconds) / 3600;
+        int minutes = (abs(solarTimers[i].deltaSeconds) % 3600) / 60;
+        int seconds = abs(solarTimers[i].deltaSeconds) % 60;
+        char deltaBuffer[12];
+        sprintf(deltaBuffer, "%c%02d:%02d:%02d", solarTimers[i].deltaSeconds >= 0 ? '+' : '-', hours, minutes, seconds);
+        timeStr = String(deltaBuffer);
+      }
+      
+      String actionStr = solarTimers[i].action ? "<span style='color:#47c266;'>ON</span>" : "<span style='color:#d43535;'>OFF</span>";
+      
+      html += "<tr>";
+      html += "<td>" + eventName + "</td>";
+      html += "<td>" + timeStr + "</td>";
+      html += "<td><b>R" + String(solarTimers[i].relayNum) + "</b></td>";
+      html += "<td>" + actionStr + "</td>";
+      html += "<td><button onclick='deleteTimer(" + String(i) + ")' class='btn btn-off' style='padding:5px 15px;font-size:0.85em;'>🗑️</button></td>";
+      html += "</tr>";
+    }
+  }
+  
+  if (!hasTimer) {
+    html += "<tr><td colspan='5' style='text-align:center;color:#888;padding:20px;'>Keine Solar-Timer konfiguriert</td></tr>";
+  }
+  
+  html += "</table>";
+  html += "</div>";
+  
+  // JavaScript
+  html += "<script>";
+  
+  // Funktion zum Umschalten der Eingabefelder
+  html += "function toggleTimeFields() {";
+  html += "  var eventType = document.getElementById('event').value;";
+  html += "  var deltaRow = document.getElementById('deltaRow');";
+  html += "  var deltaInfo = document.getElementById('deltaInfo');";
+  html += "  var timeRow = document.getElementById('timeRow');";
+  html += "  var timeInfo = document.getElementById('timeInfo');";
+  html += "  if (eventType == '2') {";
+  html += "    deltaRow.style.display = 'none';";
+  html += "    deltaInfo.style.display = 'none';";
+  html += "    timeRow.style.display = '';";
+  html += "    timeInfo.style.display = '';";
+  html += "  } else {";
+  html += "    deltaRow.style.display = '';";
+  html += "    deltaInfo.style.display = '';";
+  html += "    timeRow.style.display = 'none';";
+  html += "    timeInfo.style.display = 'none';";
+  html += "  }";
+  html += "}";
+  
+  // Timer-Formular Submit
+  html += "document.getElementById('timeForm').addEventListener('submit', function(e) {";
+  html += "  e.preventDefault();";
+  html += "  var eventType = document.getElementById('event').value;";
+  html += "  var relay = document.getElementById('relay').value;";
+  html += "  var action = document.getElementById('action').value;";
+  html += "  var params = 'event=' + eventType + '&relay=' + relay + '&action=' + action;";
+  html += "  if (eventType == '2') {";
+  html += "    var hh = document.getElementById('timeHH').value;";
+  html += "    var mm = document.getElementById('timeMM').value;";
+  html += "    var ss = document.getElementById('timeSS').value;";
+  html += "    params += '&timeHH=' + hh + '&timeMM=' + mm + '&timeSS=' + ss;";
+  html += "  } else {";
+  html += "    var sign = document.getElementById('deltaSign').value;";
+  html += "    var hh = document.getElementById('deltaHH').value;";
+  html += "    var mm = document.getElementById('deltaMM').value;";
+  html += "    var ss = document.getElementById('deltaSS').value;";
+  html += "    params += '&deltaSign=' + sign + '&deltaHH=' + hh + '&deltaMM=' + mm + '&deltaSS=' + ss;";
+  html += "  }";
+  html += "  var xhr = new XMLHttpRequest();";
+  html += "  xhr.open('POST', '/savetime', true);";
+  html += "  xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');";
+  html += "  xhr.onload = function() {";
+  html += "    if (xhr.status === 200) {";
+  html += "      alert('✅ Timer gespeichert!');";
+  html += "      location.reload();";
+  html += "    } else {";
+  html += "      alert('❌ Fehler: ' + xhr.responseText);";
+  html += "    }";
+  html += "  };";
+  html += "  xhr.send(params);";
+  html += "});";
+  
+  // Standort-Formular Submit
+  html += "document.getElementById('locationForm').addEventListener('submit', function(e) {";
+  html += "  e.preventDefault();";
+  html += "  var lat = document.getElementById('lat').value;";
+  html += "  var lon = document.getElementById('lon').value;";
+  html += "  var ntp = document.getElementById('ntp').value;";
+  html += "  var xhr = new XMLHttpRequest();";
+  html += "  xhr.open('POST', '/savelocation', true);";
+  html += "  xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');";
+  html += "  xhr.onload = function() {";
+  html += "    if (xhr.status === 200) {";
+  html += "      alert('✅ Standort gespeichert! Neuberechnung läuft...');";
+  html += "      location.reload();";
+  html += "    } else {";
+  html += "      alert('❌ Fehler: ' + xhr.responseText);";
+  html += "    }";
+  html += "  };";
+  html += "  xhr.send('lat=' + lat + '&lon=' + lon + '&ntp=' + encodeURIComponent(ntp));";
+  html += "});";
+  
+  // Delete Timer
+  html += "function deleteTimer(id) {";
+  html += "  if (!confirm('Solar-Timer wirklich löschen?')) return;";
+  html += "  var xhr = new XMLHttpRequest();";
+  html += "  xhr.open('POST', '/deletetime', true);";
+  html += "  xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');";
+  html += "  xhr.onload = function() {";
+  html += "    if (xhr.status === 200) {";
+  html += "      alert('✅ Timer gelöscht!');";
+  html += "      location.reload();";
+  html += "    } else {";
+  html += "      alert('❌ Fehler beim Löschen');";
+  html += "    }";
+  html += "  };";
+  html += "  xhr.send('id=' + id);";
+  html += "}";
+  html += "</script>";
   
   html += getHTMLFooter();
   server.send(200, "text/html; charset=UTF-8", html);
+}
+
+void handleSaveTime() {
+  if (server.hasArg("event") && server.hasArg("relay") && server.hasArg("action")) {
+    uint8_t eventType = server.arg("event").toInt();
+    uint8_t relayNum = server.arg("relay").toInt();
+    bool action = server.arg("action").toInt() == 1;
+    
+    // Validierung Basis
+    if (eventType > 2 || relayNum < 16 || relayNum > 23) {
+      server.send(400, "text/plain", "Ungültige Parameter");
+      return;
+    }
+    
+    // Freien Slot finden
+    int freeSlot = -1;
+    for (int i = 0; i < MAX_SOLAR_TIMERS; i++) {
+      if (!solarTimers[i].active) {
+        freeSlot = i;
+        break;
+      }
+    }
+    
+    if (freeSlot == -1) {
+      server.send(400, "text/plain", "Maximale Anzahl Timer erreicht (10)");
+      return;
+    }
+    
+    // Timer-Daten verarbeiten
+    solarTimers[freeSlot].eventType = eventType;
+    solarTimers[freeSlot].relayNum = relayNum;
+    solarTimers[freeSlot].action = action;
+    solarTimers[freeSlot].active = true;
+    solarTimers[freeSlot].triggered = false;
+    
+    String value;
+    
+    if (eventType == 2) {
+      // Absolute Zeit
+      if (!server.hasArg("timeHH") || !server.hasArg("timeMM") || !server.hasArg("timeSS")) {
+        server.send(400, "text/plain", "Fehlende Zeit-Parameter");
+        return;
+      }
+      
+      uint8_t hh = server.arg("timeHH").toInt();
+      uint8_t mm = server.arg("timeMM").toInt();
+      uint8_t ss = server.arg("timeSS").toInt();
+      
+      if (hh > 23 || mm > 59 || ss > 59) {
+        server.send(400, "text/plain", "Ungültige Uhrzeit");
+        return;
+      }
+      
+      solarTimers[freeSlot].absoluteHour = hh;
+      solarTimers[freeSlot].absoluteMinute = mm;
+      solarTimers[freeSlot].absoluteSecond = ss;
+      
+      char timeStr[9];
+      sprintf(timeStr, "%02d:%02d:%02d", hh, mm, ss);
+      value = String(eventType) + "," + String(timeStr) + "," + String(relayNum) + "," + String(action ? 1 : 0);
+      
+      Serial.printf("✅ Timer gespeichert: Zeit %02d:%02d:%02d -> R%d %s\n", hh, mm, ss, relayNum, action ? "ON" : "OFF");
+      
+    } else {
+      // Solar-Event mit Delta
+      if (!server.hasArg("deltaSign") || !server.hasArg("deltaHH") || !server.hasArg("deltaMM") || !server.hasArg("deltaSS")) {
+        server.send(400, "text/plain", "Fehlende Delta-Parameter");
+        return;
+      }
+      
+      String sign = server.arg("deltaSign");
+      uint8_t hh = server.arg("deltaHH").toInt();
+      uint8_t mm = server.arg("deltaMM").toInt();
+      uint8_t ss = server.arg("deltaSS").toInt();
+      
+      if (hh > 2 || mm > 59 || ss > 59 || (hh == 2 && (mm > 59 || ss > 59))) {
+        server.send(400, "text/plain", "Ungültiger Zeitversatz (max ±02:59:59)");
+        return;
+      }
+      
+      int32_t deltaSeconds = (hh * 3600) + (mm * 60) + ss;
+      if (sign == "-") {
+        deltaSeconds = -deltaSeconds;
+      }
+      
+      if (abs(deltaSeconds) > 10799) {
+        server.send(400, "text/plain", "Zeitversatz zu groß");
+        return;
+      }
+      
+      solarTimers[freeSlot].deltaSeconds = deltaSeconds;
+      
+      value = String(eventType) + "," + String(deltaSeconds) + "," + String(relayNum) + "," + String(action ? 1 : 0);
+      
+      String eventName = (eventType == 0) ? "Sonnenaufgang" : "Sonnenuntergang";
+      Serial.printf("✅ Timer gespeichert: %s %+d sec -> R%d %s\n", eventName.c_str(), deltaSeconds, relayNum, action ? "ON" : "OFF");
+    }
+    
+    // In Preferences speichern
+    String key = "solar_" + String(freeSlot);
+    preferences.putString(key.c_str(), value);
+    
+    server.send(200, "text/plain", "Gespeichert");
+  } else {
+    server.send(400, "text/plain", "Fehlende Parameter");
+  }
+}
+
+void handleSaveLocation() {
+  if (server.hasArg("lat") && server.hasArg("lon") && server.hasArg("ntp")) {
+    double lat = server.arg("lat").toDouble();
+    double lon = server.arg("lon").toDouble();
+    String ntp = server.arg("ntp");
+    
+    // Validierung
+    if (lat < -90 || lat > 90 || lon < -180 || lon > 180 || ntp.length() == 0) {
+      server.send(400, "text/plain", "Ungültige Parameter");
+      return;
+    }
+    
+    // Speichern
+    locationLatitude = lat;
+    locationLongitude = lon;
+    ntpServer = ntp;
+    
+    preferences.putDouble("location_lat", lat);
+    preferences.putDouble("location_lon", lon);
+    preferences.putString("ntp_server", ntp.c_str());
+    
+    // Sonnenzeiten neu berechnen
+    todaySunTimes.valid = false;
+    lastCalculatedDay = -1;
+    
+    Serial.printf("✅ Standort gespeichert: %.6f°N, %.6f°E, NTP: %s\n", lat, lon, ntp.c_str());
+    
+    server.send(200, "text/plain", "Gespeichert");
+  } else {
+    server.send(400, "text/plain", "Fehlende Parameter");
+  }
+}
+
+void handleDeleteTime() {
+  if (server.hasArg("id")) {
+    int id = server.arg("id").toInt();
+    
+    // Validierung
+    if (id < 0 || id >= MAX_SOLAR_TIMERS || !solarTimers[id].active) {
+      server.send(400, "text/plain", "Ungültige ID");
+      return;
+    }
+    
+    // Timer deaktivieren
+    solarTimers[id].active = false;
+    solarTimers[id].triggered = false;
+    
+    // Aus Preferences löschen
+    String key = "solar_" + String(id);
+    preferences.remove(key.c_str());
+    
+    Serial.println("🗑️ Solar-Timer gelöscht");
+    
+    server.send(200, "text/plain", "Gelöscht");
+  } else {
+    server.send(400, "text/plain", "Fehlende ID");
+  }
 }
 
 void handleHTTP() {
@@ -961,7 +1693,7 @@ void handlePlaySound() {
   if (server.hasArg("track")) {
     int track = server.arg("track").toInt();
     if (track >= 1 && track <= 28) {
-      player.playSpecified(track);
+      playTrackByIndex(track);
       Serial.println("🎵 Spiele Track: " + String(track));
       server.send(200, "text/plain", "OK");
       return;
@@ -971,13 +1703,13 @@ void handlePlaySound() {
   if (server.hasArg("action")) {
     String action = server.arg("action");
     if (action == "stop") {
-      player.stop();
+      stopPlayer();
       Serial.println("⏹️ Player gestoppt");
     } else if (action == "next") {
-      player.next();
+      nextTrack();
       Serial.println("⏩ Nächster Track");
     } else if (action == "prev") {
-      player.previous();
+      previousTrack();
       Serial.println("⏪ Vorheriger Track");
     }
     server.send(200, "text/plain", "OK");
@@ -1228,7 +1960,7 @@ void handleTriggerSound() {
       }
       
       // Sound abspielen
-      player.playSpecified(soundNum);
+      playTrackByIndex(soundNum);
       
       char soundFormatted[5];
       sprintf(soundFormatted, "%04d", soundNum);
