@@ -157,6 +157,18 @@ Nach dem Flashen:
 **Dokumentation:**
 - [GitHub: micropython-xl9535-kxv5-relay](https://github.com/mcauser/micropython-xl9535-kxv5-relay)
 
+### 🌡️ AC Dimmer: YYAC-3S (1x 220V PWM AC-Dimmer)
+PWM-Dimmer für 220V AC-Lasten (Kronleuchter, Halogen, LED-Trafos mit Phasenanschnitt)
+
+<img src="pictures/AC Dimmer YYAC-3S.jpg" alt="YYAC-3S AC Dimmer Modul" width="30%">
+
+> **GPIO-Zuordnung:** Siehe [GPIO-Haupttabelle](#-gpio-pinbelegung) → GPIO2 (PWM Out) ⚠️ Boot-kritisch!
+
+**Betriebsarten:**
+- **PWM-Steuerung**: `setACDimmerBrightness(0-255)` in [src/main.cpp](src/main.cpp#L2205)
+- **Relative Änderung**: ±% Helligkeit über Web-Interface
+- **Min/Max Grenzen**: Keine extremen PWM-Werte wenn Strom zurückgeregelt wird
+
 ---
 
 ## 🔌 GPIO Pinbelegung
@@ -169,6 +181,8 @@ Nach dem Flashen:
 ║  GPIO17   ║ Status LED   ║ OnBoard LED (aktiv HIGH)               ║
 ║  GPIO32   ║ I²C SCL      ║ Clock für PCA9535 + 4.7kΩ Pull-up     ║
 ║  GPIO33   ║ I²C SDA      ║ Daten für PCA9535 + 4.7kΩ Pull-up     ║
+╠═══════════╬══════════════╬════════════════════════════════════════╣
+║  GPIO02   ║ PWM Out      ║ ✅ AC Dimmer YYAC-3S (220V Kronleuchter) - 0-255 PWM Steuerung ⚠️ Boot-kritisch! ║
 ╠═══════════╬══════════════╬════════════════════════════════════════╣
 ║  GPIO0    ║ ETH_REFCLK0  ║ 🔒 LAN8720 PHY (reserviert)            ║
 ║  GPIO18   ║ ETH_MDIO     ║ 🔒 LAN8720 PHY (reserviert)            ║
@@ -185,7 +199,7 @@ Nach dem Flashen:
 **⚠️ WICHTIG:**
 - GPIO 0, 18-27 sind für Ethernet LAN8720 PHY **Hardware-reserviert**
 - GPIO 12: NIEMALS Pull-up! Boot fail wenn HIGH beim Start
-- GPIO 2: Darf keinen Pull-up beim Programmieren haben
+- GPIO 2: AC Dimmer PWM - darf keinen Pull-up beim Programmieren/Booten haben! ⚠️ Boot-kritisch!
 
 ---
 
@@ -281,6 +295,8 @@ wt32eg/relay/16/state
 wt32eg/relay/17/state
 ...
 wt32eg/relay/23/state
+wt32eg/ac_dimmer/state              # ON oder OFF
+wt32eg/ac_dimmer/brightness         # Helligkeit (0-100)
 ```
 
 **Command Topics:**
@@ -289,9 +305,11 @@ wt32eg/relay/16/set
 wt32eg/relay/17/set
 ...
 wt32eg/relay/23/set
+wt32eg/ac_dimmer/set                # ON oder OFF
+wt32eg/ac_dimmer/brightness/set     # Helligkeit (0-100)
 ```
 
-**Payload:** `ON` oder `OFF`
+**Payload:** `ON`/`OFF` bzw. Prozentwert `0-100` (für Helligkeit)
 
 ---
 

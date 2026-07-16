@@ -72,6 +72,12 @@ String getHTMLFooter();
 void setRelay(int index, bool state);
 void toggleRelay(int index);
 
+// --- AC Dimmer Funktionsprototypen ---
+void setACDimmerBrightness(uint8_t brightness);
+void handleACDimmer();
+void handleSaveSpecial();
+void publishACDimmerState();
+
 // ---------- I2C Setup ----------
 #define SDA_PIN 33
 #define SCL_PIN 32
@@ -83,6 +89,12 @@ void toggleRelay(int index);
 #define SOUND_RX 14  // ESP32 RX ← TX vom DY-HV8F
 #define SOUND_TX 15  // ESP32 TX → RX vom DY-HV8F
 HardwareSerial SoundSerial(2);
+
+// ---------- PWM Setup für AC Dimmer ----------
+#define AC_DIMMER_PIN 2          // GPIO2 für AC Dimmer YYAC-3S (220V) ⚠️ Boot-kritisch!
+#define PWM_CHANNEL_AC 0         // LEDC Kanal 0 für AC Dimmer
+#define PWM_FREQ 5000            // 5kHz Frequenz
+#define PWM_RESOLUTION 8         // 8-bit Resolution (0-255)
 
 // DY-HV8F Direkte UART-Befehle (basierend auf gemini2.py)
 void sendDYCommand(uint8_t* cmd, size_t len);
@@ -155,6 +167,11 @@ String relayNames[8] = {
   "Relais 23"   // R23, idx 7
 };
 
+// ---------- AC Dimmer Zustand & Config ----------
+uint8_t acDimmerBrightness = 0;         // AC Dimmer Helligkeit (0-255)
+String acDimmerName = "AC Dimmer";       // Name für Web UI / HA
+bool acDimmerHAEnabled = true;           // In HA anzeigen
+
 // ---------- HTTP Trigger Konfiguration ----------
 struct HTTPTrigger {
   String endpoint;
@@ -221,6 +238,12 @@ void setup() {
   pinMode(STATUS_LED_PIN, OUTPUT);
   digitalWrite(STATUS_LED_PIN, HIGH);  // LED an beim Bootvorgang
   
+  // --- PWM für AC Dimmer konfigurieren ---
+  ledcSetup(PWM_CHANNEL_AC, PWM_FREQ, PWM_RESOLUTION);
+  ledcAttachPin(AC_DIMMER_PIN, PWM_CHANNEL_AC);
+  setACDimmerBrightness(0); // Starten mit AC Dimmer aus
+  Serial.println("✅ PWM für AC Dimmer auf GPIO2 initialisiert");
+  
   // --- I2C Init ---
   Wire.begin(SDA_PIN, SCL_PIN);
   Serial.println("📡 I²C Bus initialisiert (SDA=GPIO33, SCL=GPIO32)");
@@ -237,6 +260,11 @@ void setup() {
       relayNames[i] = savedName;
     }
   }
+
+  // AC Dimmer Config aus NVS laden
+  acDimmerName = preferences.getString("ac_name", "AC Dimmer");
+  acDimmerHAEnabled = preferences.getBool("ac_en", true);
+  Serial.println("💾 AC Dimmer Config geladen: Name=" + acDimmerName + ", HA=" + String(acDimmerHAEnabled));
   
   // HTTP-Trigger aus NVS laden
   for (int i = 0; i < MAX_HTTP_TRIGGERS; i++) {
@@ -427,6 +455,10 @@ void setup() {
   server.on("/deletehttp", handleDeleteHTTP);
   server.on("/deletehttpsound", handleDeleteHTTPSound);
   server.on("/restart", handleRestart);
+  
+  // AC Dimmer Routen
+  server.on("/kronleuchter", handleACDimmer);
+  server.on("/savespecial", handleSaveSpecial);
   
 #ifdef MQTT_ENABLED
   server.on("/mqtt", handleMQTT);
@@ -878,6 +910,26 @@ void handleHome() {
   html += "</div>"; // btn-grid
   html += "</div>"; // card
   
+  // AC Dimmer UI
+  html += "<h3>💡 " + acDimmerName + " (GPIO2 - YYAC-3S)</h3>";
+  html += "<div class='card'>";
+  int acPercent = (acDimmerBrightness * 100) / 255;
+  html += "<div style='margin:20px 0;'>";
+  html += "<label for='acSlider'>Helligkeit: <b id='acBrightnessVal'>" + String(acPercent) + "%</b></label><br>";
+  html += "<input type='range' id='acSlider' min='0' max='100' value='" + String(acPercent) + "' ";
+  html += "style='width:100%; max-width:300px;' oninput='updateACDimmer(this.value)'><br>";
+  html += "<span style='font-size:12px;'>0%</span>";
+  html += "<span style='float:right;font-size:12px;'>100%</span>";
+  html += "</div>";
+  html += "</div>";
+  
+  html += "<script>";
+  html += "function updateACDimmer(value) {";
+  html += "  document.getElementById('acBrightnessVal').textContent = value + '%';";
+  html += "  fetch('/kronleuchter?brightness=' + value);";
+  html += "}";
+  html += "</script>";
+  
   html += getHTMLFooter();
   server.send(200, "text/html; charset=UTF-8", html);
 }
@@ -946,6 +998,52 @@ void handleInfo() {
   }
   html += "</table>";
   html += "</div>";
+  
+  // AC Dimmer Konfiguration
+  html += "<h3>⚡ AC Dimmer Konfiguration</h3>";
+  html += "<div class='card'>";
+  html += "<div style='margin:10px 0;padding:5px;'>";
+  html += "<div style='display:flex;align-items:center;gap:10px;margin-bottom:8px;'>";
+  html += "<label style='min-width:120px;font-weight:bold;color:#4caf50;'>💡 AC Dimmer:</label>";
+  html += "<input type='text' id='acDimmerNameInput' value='" + acDimmerName + "' ";
+  html += "style='flex:1;padding:6px;background:#1a1a1a;border:1px solid #333;color:#eee;border-radius:3px;font-size:12px;' ";
+  html += "maxlength='30'>";
+  html += "</div>";
+  html += "<div style='display:flex;align-items:center;gap:15px;margin-bottom:8px;'>";
+  html += "<div style='display:flex;align-items:center;gap:5px;'>";
+  String acChecked = acDimmerHAEnabled ? " checked" : "";
+  html += "<input type='checkbox' id='acDimmerHAEnabledInput'" + acChecked + " ";
+  html += "style='width:18px;height:18px;cursor:pointer;'>";
+  html += "<label for='acDimmerHAEnabledInput' style='font-size:11px;color:#aaa;cursor:pointer;'>In Home Assistant anzeigen</label>";
+  html += "</div>";
+  html += "</div>";
+  html += "<div style='text-align:right;'>";
+  html += "<button onclick='saveACDimmerConfig()' class='btn btn-on' style='min-width:100px;font-size:12px;padding:6px 15px;'>💾 Speichern</button>";
+  html += "</div>";
+  html += "</div>";
+  html += "</div>";
+  
+  html += "<script>";
+  html += "function saveACDimmerConfig() {";
+  html += "  var name = document.getElementById('acDimmerNameInput').value.trim();";
+  html += "  var enabled = document.getElementById('acDimmerHAEnabledInput').checked ? '1' : '0';";
+  html += "  if (name === '') {";
+  html += "    alert('Name darf nicht leer sein!');";
+  html += "    return;";
+  html += "  }";
+  html += "  fetch('/savespecial?device=2&name=' + encodeURIComponent(name) + '&enabled=' + enabled)";
+  html += "  .then(response => response.json())";
+  html += "  .then(data => {";
+  html += "    if (data.success) {";
+  html += "      alert('✅ Konfiguration gespeichert\\n\\nName: ' + name + '\\nHA: ' + (enabled === '1' ? 'Ja' : 'Nein'));";
+  html += "      location.reload();";
+  html += "    } else {";
+  html += "      alert('❌ Fehler beim Speichern: ' + (data.error || 'unbekannt'));";
+  html += "    }";
+  html += "  })";
+  html += "  .catch(error => alert('❌ Fehler: ' + error));";
+  html += "}";
+  html += "</script>";
   
   html += getHTMLFooter();
   server.send(200, "text/html; charset=UTF-8", html);
@@ -1995,6 +2093,30 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
       setRelay(relayIdx - 16, state);  // R16-R23 → Index 0-7
     }
   }
+  
+  // AC Dimmer Commands: WT32_EG/ac_dimmer/set
+  if (topicStr == String(MQTT_BASE_TOPIC) + "/ac_dimmer/set") {
+    payloadStr.toUpperCase();
+    if (payloadStr == "ON") {
+      if (acDimmerBrightness == 0) acDimmerBrightness = 255;
+      setACDimmerBrightness(acDimmerBrightness);
+      publishACDimmerState();
+    } else if (payloadStr == "OFF") {
+      setACDimmerBrightness(0);
+      publishACDimmerState();
+    }
+    return;
+  }
+  
+  // AC Dimmer Brightness Commands: WT32_EG/ac_dimmer/brightness/set
+  if (topicStr == String(MQTT_BASE_TOPIC) + "/ac_dimmer/brightness/set") {
+    int brightnessPercent = payloadStr.toInt();
+    brightnessPercent = constrain(brightnessPercent, 0, 100);
+    acDimmerBrightness = map(brightnessPercent, 0, 100, 0, 255);
+    setACDimmerBrightness(acDimmerBrightness);
+    publishACDimmerState();
+    return;
+  }
 }
 
 void reconnectMQTT() {
@@ -2021,6 +2143,12 @@ void reconnectMQTT() {
       String cmdTopic = String(MQTT_BASE_TOPIC) + "/relay/" + String(i) + "/set";
       mqttClient.subscribe(cmdTopic.c_str());
     }
+    
+    // Subscribe zu AC Dimmer Command Topics
+    String acCmdTopic = String(MQTT_BASE_TOPIC) + "/ac_dimmer/set";
+    mqttClient.subscribe(acCmdTopic.c_str());
+    String acBrightnessCmdTopic = String(MQTT_BASE_TOPIC) + "/ac_dimmer/brightness/set";
+    mqttClient.subscribe(acBrightnessCmdTopic.c_str());
     
     // Home Assistant Discovery senden
     sendHomeAssistantDiscovery();
@@ -2049,6 +2177,20 @@ void publishAllStates() {
     publishRelayState(i);
     delay(20);
   }
+  publishACDimmerState();
+}
+
+void publishACDimmerState() {
+  if (!mqttClient.connected() || !mqttConfig.enabled) return;
+  
+  String stateTopic = String(MQTT_BASE_TOPIC) + "/ac_dimmer/state";
+  String brightnessTopic = String(MQTT_BASE_TOPIC) + "/ac_dimmer/brightness";
+  
+  String statePayload = (acDimmerBrightness > 0) ? "ON" : "OFF";
+  int brightnessPercent = map(acDimmerBrightness, 0, 255, 0, 100);
+  
+  mqttClient.publish(stateTopic.c_str(), statePayload.c_str(), true);
+  mqttClient.publish(brightnessTopic.c_str(), String(brightnessPercent).c_str(), true);
 }
 
 void sendHomeAssistantDiscovery() {
@@ -2090,6 +2232,37 @@ void sendHomeAssistantDiscovery() {
     
     mqttClient.publish(discoveryTopic.c_str(), payload.c_str(), true);
     Serial.println("  ✅ R" + String(relayNum) + ": " + relayNames[i]);
+    delay(50);
+  }
+  
+  // AC Dimmer Discovery (Light mit Brightness)
+  if (acDimmerHAEnabled) {
+    String acDeviceId = "wt32eg_ac_dimmer";
+    String acObjectId = "ac_dimmer";
+    String acDiscoveryTopic = String(MQTT_DISCOVERY_PREFIX) + "/light/" + acDeviceId + "/config";
+    String acStateTopic = String(MQTT_BASE_TOPIC) + "/ac_dimmer/state";
+    String acCommandTopic = String(MQTT_BASE_TOPIC) + "/ac_dimmer/set";
+    String acBrightnessStateTopic = String(MQTT_BASE_TOPIC) + "/ac_dimmer/brightness";
+    String acBrightnessCommandTopic = String(MQTT_BASE_TOPIC) + "/ac_dimmer/brightness/set";
+    
+    String acPayload = "{";
+    acPayload += "\"name\":\"" + acDimmerName + "\",";
+    acPayload += "\"unique_id\":\"" + acDeviceId + "\",";
+    acPayload += "\"object_id\":\"" + acObjectId + "\",";
+    acPayload += "\"state_topic\":\"" + acStateTopic + "\",";
+    acPayload += "\"command_topic\":\"" + acCommandTopic + "\",";
+    acPayload += "\"brightness_state_topic\":\"" + acBrightnessStateTopic + "\",";
+    acPayload += "\"brightness_command_topic\":\"" + acBrightnessCommandTopic + "\",";
+    acPayload += "\"brightness_scale\":100,";
+    acPayload += "\"payload_on\":\"ON\",";
+    acPayload += "\"payload_off\":\"OFF\",";
+    acPayload += "\"optimistic\":false,";
+    acPayload += "\"icon\":\"mdi:ceiling-light\",";
+    acPayload += deviceInfo;
+    acPayload += "}";
+    
+    mqttClient.publish(acDiscoveryTopic.c_str(), acPayload.c_str(), true);
+    Serial.println("  ✅ AC Dimmer: " + acDimmerName + " (Light mit Brightness)");
     delay(50);
   }
   
@@ -2170,3 +2343,66 @@ void handleSaveMQTT() {
   ESP.restart();
 }
 #endif
+
+// ======================================================
+// AC Dimmer-Funktionen (GPIO2, YYAC-3S)
+// ======================================================
+void setACDimmerBrightness(uint8_t brightness) {
+  acDimmerBrightness = brightness;
+  ledcWrite(PWM_CHANNEL_AC, brightness);
+  Serial.println("AC Dimmer (YYAC-3S) Helligkeit: " + String(brightness) + " (" + String(brightness * 100 / 255) + "%)");
+}
+
+void handleACDimmer() {
+  if (server.hasArg("brightness")) {
+    int brightness = server.arg("brightness").toInt();
+    if (brightness >= 0 && brightness <= 100) {
+      uint8_t pwmValue = (brightness * 255) / 100;
+      setACDimmerBrightness(pwmValue);
+#ifdef MQTT_ENABLED
+      publishACDimmerState();
+#endif
+    }
+  }
+  server.sendHeader("Location", "/");
+  server.send(303);
+}
+
+void handleSaveSpecial() {
+  if (!server.hasArg("device") || !server.hasArg("name")) {
+    server.send(400, "application/json", "{\"success\":false,\"error\":\"Missing parameters\"}");
+    return;
+  }
+  
+  int deviceIndex = server.arg("device").toInt();
+  String newName = server.arg("name");
+  bool newEnabled = server.hasArg("enabled") && server.arg("enabled") == "1";
+  
+  if (deviceIndex != 2) {
+    server.send(400, "application/json", "{\"success\":false,\"error\":\"Invalid device index\"}");
+    return;
+  }
+  
+  if (newName.length() == 0 || newName.length() > 30) {
+    server.send(400, "application/json", "{\"success\":false,\"error\":\"Name length must be 1-30 characters\"}");
+    return;
+  }
+  
+  // Storing config in the global WT32_EG namespace
+  preferences.putString("ac_name", newName);
+  preferences.putBool("ac_en", newEnabled);
+  acDimmerName = newName;
+  acDimmerHAEnabled = newEnabled;
+  
+  Serial.println("✅ AC Dimmer Config gespeichert: Name=" + newName + ", HA=" + String(newEnabled));
+  
+#ifdef MQTT_ENABLED
+  if (mqttConfig.enabled && mqttClient.connected()) {
+    Serial.println("🔄 MQTT Discovery wird neu gesendet...");
+    sendHomeAssistantDiscovery();
+  }
+#endif
+  
+  String json = "{\"success\":true,\"device\":" + String(deviceIndex) + ",\"name\":\"" + newName + "\",\"deviceType\":\"AC Dimmer\",\"enabled\":" + String(newEnabled ? "true" : "false") + "}";
+  server.send(200, "application/json", json);
+}
