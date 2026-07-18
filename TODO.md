@@ -1,67 +1,35 @@
-Die Ansteuerung eines AC-Dimmers (Phasenanschnitt oder Phasenabschnitt) mit einem ESP32-basierten Board wie dem WT32 erfordert ein präzises Timing, da Wechselstrom (50\,\text{Hz} in Europa) gesteuert werden muss.
-Ein typisches AC-Dimmer-Modul (z. B. von RobotDyn oder ähnlichen Herstellern) benötigt dafür zwei Steuerleitungen zum ESP32:
- * Zero-Crossing (ZC) / Nulldurchgangsdetektion: Informiert den ESP32 exakt in dem Moment, in dem die Sinuskurve der Netzspannung die 0\,\text{V}-Linie kreuzt (alle 10\,\text{ms} bei 50\,\text{Hz}). Dies muss zwingend an einen Interrupt-fähigen GPIO angeschlossen werden.
- * DIM / GATE (PWM): Über diesen Pin zündet der ESP32 den Triac des Dimmers. Je länger der ESP32 nach dem Nulldurchgang wartet, bevor er den Pin auf HIGH zieht, desto weniger Energie fließt zum Leuchtmittel (Phasenanschnitt).
-1. Die Hardware-Verkabelung
-Da du ein WT32-Board nutzt (oft das WT32-ETH01 mit Ethernet oder WT32-SC01 mit Display), musst du freie, Interrupt-fähige GPIOs wählen.
-| Dimmer-Modul Pin | WT32 GPIO (Beispiel) | Beschreibung |
-|---|---|---|
-| VCC | 5V (oder 3.3V je nach Modul) | Spannungsversorgung des Optokopplers |
-| GND | GND | Gemeinsame Masse |
-| Z-C (Zero Cross) | GPIO 39 (bzw. ein freier Input-Pin mit Interrupt-Support) | Meldet den Nulldurchgang an das Board |
-| DIM / GATE | GPIO 22 (oder dein bisheriger Relais-Pin) | Steuert das Zünden des Triacs |
-> ⚠️ ACHTUNG NETZSPANNUNG: Die AC-Seite des Moduls (AC-IN und LOAD) führt lebensgefährliche 230\,\text{V} Wechselspannung. Achte peinlichst genau auf Berührungsschutz und saubere Trennung zwischen der Niederspannungsseite (ESP32) und der Hochspannungsseite!
-> 
-2. Die Software-Ansteuerung
-Da du deinen eigenen C++ Code nutzt, ist die Verwendung einer fertigen, stabilen Library extrem ratsam. Die manuelle Berechnung von Interrupts und Timer-Delays per Hand blockiert schnell andere Prozesse (wie WLAN/Ethernet oder Webserver) auf dem ESP32.
-Die etablierteste Library für ESP32 ist RBDdimmer (von RobotDyn). Sie lagert die präzise Timer-Arbeit im Hintergrund aus.
-Einbindung im Code (PlatformIO / Arduino IDE)
-Füge die Library RBDdimmer zu deinem Projekt hinzu (z.B. in der platformio.ini unter lib_deps = RobotDyn DoubleDimmer oder direkt über die Bibliotheksverwaltung).
-Hier ist das Grundgerüst, wie du den Dimmer im Code initialisierst und die von dir gewünschten Dimm-Werte (0 bis 100 %) setzt:
-#include <Arduino.h>
-#include <RBDdimmer.h>
-
-#define zeroCrossPin  39  // Z-C Pin am WT32 (Interrupt-fähig)
-#define pulsePin      22  // GATE/DIM Pin zum Triac (dein altes Relais 22)
-
-// Initialisierung des Dimmers
-dimmerLamp dimmer(pulsePin, zeroCrossPin); 
-
-int targetDimValue = 0;   // Zielwert (0 - 100%)
-int currentDimValue = 0;  // Aktueller Wert beim Faden
-
-void setup() {
-    Serial.begin(115200);
-    
-    // Dimmer starten
-    dimmer.begin(NORMAL_MODE, ON); 
-    dimmer.setPower(0); // Standardmäßig aus
-    Serial.println("AC Dimmer initialisiert.");
-}
-
-void loop() {
-    // Beispiel für ein softes Faden (Fading-Logik aus der vorherigen Antwort)
-    static unsigned long lastFadeMillis = 0;
-    if (millis() - lastFadeMillis >= 30) { // Alle 30ms einen Schritt faden
-        lastFadeMillis = millis();
-        
-        if (currentDimValue < targetDimValue) {
-            currentDimValue++;
-            dimmer.setPower(currentDimValue); // Wert an die Hardware senden
-        } else if (currentDimValue > targetDimValue) {
-            currentDimValue--;
-            dimmer.setPower(currentDimValue); // Wert an die Hardware senden
-        }
-    }
-
-    // Hier läuft dein restlicher Code (NTP, Webserver, Doorbird-Trigger)
-}
-
-3. Besonderheit bei LED-Leuchtmitteln
-Wenn du eine dimmbare 230V-LED-Birne nutzt, verhalten sich Triac-Dimmer manchmal etwas unlinear:
- * Mindesthelligkeit (Min-Power): LEDs leuchten oft erst ab ca. 15\,\% bis 20\,\% Dimmwert stabil. Setzt du den Wert darunter, fangen sie an zu flackern oder gehen ganz aus.
- * Schnittstelle im Code begrenzen: Du solltest in deiner Software den Dimmbereich einschränken, damit deine "20% Dimmstufe" nicht im unschönen Flackerbereich liegt:
-   // Begrenzt den Wert auf einen stabilen Arbeitsbereich der LED
-int safeValue = map(currentDimValue, 0, 100, 18, 95); 
-dimmer.setPower(safeValue);
-
+Tasmota ist ein faszinierendes Stück Software, das vor allem deshalb so extrem stabil läuft, weil es als kooperatives, ereignisgesteuertes System konzipiert ist und über Jahre hinweg für die Architekturen des ESP8266 und ESP32 optimiert wurde. Es verzichtet fast vollständig auf Blockaden (wie delay()) und nutzt geschickte Architektur-Entscheidungen, um Abstürze zu vermeiden.
+Wenn du dein eigenes System auf ein ähnliches Stabilitätsniveau heben möchtest, kannst du die folgenden Kern-Strategien aus der Tasmota-Architektur ableiten und in deinem Code implementieren:
+1. Die Kern-Architektur von Tasmota
+Tasmota arbeitet nach dem Prinzip einer Non-blocking Event Loop (nicht-blockierende Hauptschleife). Anstatt dass Funktionen darauf warten, dass etwas passiert, registrieren sich Subsysteme (Sensoren, Timer, Netzwerk) für bestimmte Ereignisse oder werden periodisch angestoßen.
+Strategie: Kooperatives Multitasking statt delay()
+In Tasmota blockiert kein Treiber die Ausführung. Wenn ein Sensor 2 Sekunden zum Messen braucht, merkt sich Tasmota den Startzeitpunkt und schaut in einer späteren Schleife nach, ob das Ergebnis da ist.
+ * Für deinen Code: Nutze konsequent millis()-Timer (wie in den vorherigen Beispielen gezeigt). Sobald eine Funktion aufgerufen wird, muss sie ihre Arbeit blitzschnell erledigen und die Kontrolle an void loop() zurückgeben. Wenn void loop() zu lange blockiert wird (z. B. durch ein delay(2000) beim 3-stufigen Schalten), verliert der ESP32 die Verbindung zum Netzwerk oder der Hardware-Watchdog schlägt an.
+2. Die Tasmota "Rules" Engine (Ereignisgesteuertes Design)
+Die legendäre Zuverlässigkeit der Tasmota-Rules basiert auf dem Publisher-Subscriber-Muster (Beobachter-Muster).
+Wenn ein Timer abläuft, "schreit" das System ein Event in den Raum (z. B. Clock#Timer=1). Welche Regel darauf hört und was sie tut, ist dem Timer völlig egal.
+Code-Strategie für dein System: Entkopplung
+Trennte die Erkennung eines Zustands strikt von der Aktion.
+ * Schlecht: Der NTP-Timer-Code ruft direkt digitalWrite(22, HIGH) auf.
+ * Gut (Tasmota-Style): Der NTP-Timer ändert nur den globalen Zustand oder wirft ein Event. Ein separates Licht-Management-Modul prüft diesen Zustand und steuert die Hardware an.
+   Dadurch verhinderst du, dass sich verschiedene Timer (z. B. dein Sunset-Timer und der DoorBird-HTTP-Trigger) gegenseitig mitten im Code überschreiben oder inkonsistente Zustände erzeugen.
+3. Strategien zur Vermeidung von Speicher-Abstürzen (RAM-Management)
+Die häufigste Ursache für plötzliche Reboots bei selbstgeschriebenem ESP32-Code (besonders bei Systemen mit Web-UI) sind Out of Memory (OOM)-Fehler oder Speicherfragmentierung. Tasmota fängt dies extrem rigide ab:
+Strategie: Verzicht auf dynamische Speicherallokation
+Tasmota vermeidet weitgehend die Nutzung der C++ Klasse String im laufenden Betrieb, da das ständige Erstellen, Erweitern und Löschen von Strings den RAM wie Schweizer Käse durchlöchert (Fragmentierung). Irgendwann ist zwar noch RAM frei, aber kein zusammenhängender Block mehr – der ESP32 stürzt ab.
+ * Für deinen Code:
+   * Nutze für feste Texte oder Puffer klassische C-Character-Arrays (char buffer[64]) statt String.
+   * Wenn du JSON verwendest (z. B. für die Kommunikation mit der DoorBird oder Weboberfläche), nutze die Bibliothek ArduinoJson und verwende dort StaticJsonDocument statt DynamicJsonDocument. Das reserviert einen festen Speicherblock auf dem Stack, der danach sofort wieder freigegeben wird.
+4. Defensives Netzwerk- & State-Management
+Wenn bei Tasmota das WLAN oder das Netzwerk abbricht, läuft das System ungerührt weiter. Die Relais schalten trotzdem exakt nach internzeitlicher Uhr.
+Code-Strategie: Asynchrone Webserver & Unabhängigkeit
+ * Asynchroner Webserver: Wenn du Netzwerk-Abfragen oder Web-UIs baust, nutze Bibliotheken wie ESPAsyncWebServer. Diese laufen in einem eigenen System-Task. Wenn ein Browser-Aufruf mal hängt oder die Daten langsam fließen, blockiert das nicht deine Loop und deine Timer.
+ * Der "Safe Mode" für Variablen: Setze deine Hardware-Pins niemals direkt auf Basis von volatilen Netzwerkinhalten. Validiere jeden HTTP-Input rigoros, bevor er verarbeitet wird.
+5. Das Sicherheitsnetz: Der Watchdog
+Tasmota nutzt intensiv den Hardware- und Software-Watchdog des ESP. Wenn die Hauptschleife für mehr als ein paar Sekunden einfriert (z. B. weil eine while-Schleife auf eine Netzwerkantwort wartet), startet der Watchdog den Chip neu.
+ * Für deinen Code: Du kannst den Task-Watchdog (TWDT) des ESP32 explizit in deinem Code aktivieren. Sollte dein Code durch einen unvorhergesehenen Fehler einfrieren, stellt der Watchdog sicher, dass dein WT32-Board nach wenigen Sekunden neu startet und wieder erreichbar ist, anstatt bis zum nächsten manuellen Steckerziehen tot zu bleiben.
+Zusammenfassender Bauplan für dein eigenes System:
+ * void loop() darf nur der "Verteiler" sein, der über millis() Funktionen aufruft.
+ * Jede Funktion muss sofort (in wenigen Millisekunden) fertig sein.
+ * Vermeide String-Objekte im globalen Raum; setze auf feste Puffergrößen.
+ * Nutze für das Dimmen und die Bewegungsmelder-Logik einen klaren Zustandsautomaten (switch(state)), statt verschachtelter if-Bedingungen.
