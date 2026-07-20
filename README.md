@@ -9,9 +9,6 @@
 - ✅ Web-Interface zur Relais-Steuerung
 - ✅ OTA Updates über Ethernet
 - ✅ Optional: MQTT für Home Assistant Integration
-- ❌ Keine Touch-Sensoren (MPR121)
-- ❌ Kein Input-Expander (MCP23017)
-- ❌ Keine Temperatursensoren (DS18B20)
 - ❌ Keine Dimmer
 - ❌ Kein ESP-NOW Gateway
 
@@ -29,18 +26,6 @@ cp config.h.example src/config.h
 # - HOSTNAME (Standard: "wt32-eg")
 # - Ethernet IP (DHCP oder statisch)
 # - Optional: MQTT Einstellungen für Home Assistant
-```
-
-### 2️⃣ Projekt kompilieren & flashen
-
-```bash
-# Via USB flashen (beim ersten Mal)
-pio run -e wt32-eth01 --target upload
-
-# Via OTA flashen (nachfolgende Updates)
-# 1. Passe die IP-Adresse in platformio.ini an
-# 2. Dann:
-pio run -e wt32-eth01-ota --target upload
 ```
 
 ### 3️⃣ Web-Interface öffnen
@@ -68,7 +53,6 @@ Nach dem Flashen:
 **Beispiele:**
 ```
 /trigger/garage      → R19 für 15 Sekunden (Garagentor)
-/trigger/klingel     → R16 für 3 Sekunden (Türöffner)
 /trigger/licht       → R20 für 60 Sekunden (Beleuchtung)
 ```
 
@@ -149,7 +133,7 @@ Nach dem Flashen:
 ### 🔌 Relais Board: PCA9535 (XL9535-K8V5)
 8 Kanal Erweiterungsrelais Modul 5V Netzteil I²C Kommunikation Optokoppler Isolation Board
 
-<img src="pictures/Board XL9535-K8V5.png" alt="Relais Board XL9535-K8V5" width="60%">
+<img src="pictures/Board XL9535-K8V5.jpg" alt="Relais Board XL9535-K8V5" width="60%">
 
 **I²C-Adresse:**
 - Board: `0x24` (A2 gelötet, A0+A1 offen)
@@ -232,6 +216,10 @@ PWM-Dimmer für 220V AC-Lasten (Kronleuchter, Halogen, LED-Trafos mit Phasenansc
 ║                                                                          ║
 ╚══════════════════════════════════════════════════════════════════════════╝
 ```
+
+pictures/WT32-Board.jpg
+
+pictures/WT32-Board1.jpg
 
 **I²C-Adressbelegung:**
 ```
