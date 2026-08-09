@@ -26,6 +26,7 @@
 // PCA9535 Relay Board:  0x24    (8 Relais: R16-R23)
 //   Board C (0x24): A2 gelötet, A0+A1 offen
 
+#include <Update.h>
 #include <Wire.h>
 #include <WebServer.h>
 #include <ETH.h>
@@ -65,6 +66,8 @@ void handleDeleteHTTPSound();
 void handleTrigger();
 void handleTriggerSound();
 void handleRestart();
+void handleUpdate();
+void handleUpdateUpload();
 String getHTMLHeader(String activeTab);
 String getHTMLFooter();
 
@@ -455,6 +458,16 @@ void setup() {
   server.on("/deletehttp", handleDeleteHTTP);
   server.on("/deletehttpsound", handleDeleteHTTPSound);
   server.on("/restart", handleRestart);
+  server.on("/update", HTTP_GET, handleUpdate);
+  server.on("/update", HTTP_POST, [](){
+      server.sendHeader("Connection", "close");
+      if (Update.hasError()) server.send(500, "text/plain", "Update failed");
+      else server.send(200, "text/plain", "Update successful; rebooting...");
+      delay(100);
+      if (!Update.hasError()) ESP.restart();
+    },
+    handleUpdateUpload
+  );
   
   // AC Dimmer Routen
   server.on("/kronleuchter", handleACDimmer);
@@ -491,6 +504,66 @@ void setup() {
   Serial.println("╚══════════════════════════════════════════════════════════╝\n");
   
   digitalWrite(STATUS_LED_PIN, LOW);  // LED aus nach erfolgreichem Boot
+}
+
+// ======================================================
+// Update Web UI + Upload Handler
+// ======================================================
+void handleUpdate() {
+  String html = getHTMLHeader("update");
+  html += "<h3>Firmware Update</h3>";
+  html += "<div class='card'>";
+  html += "<p>Wähle eine .bin Datei (kompatibel mit diesem Board) und gib das OTA-Passwort ein.</p>";
+  html += "<form method='POST' action='/update' enctype='multipart/form-data' id='upform'>";
+  html += "<input type='file' name='update' accept='.bin'><br><br>";
+  html += "<label>Password:</label><input type='password' name='password'><br><br>";
+  html += "<button type='button' class='btn' onclick='uploadFirmware()'>Upload & Flash</button>";
+  html += "</form>";
+  html += "<div id='status'></div>";
+  html += "<script>";
+  html += "function uploadFirmware(){ var form = document.getElementById('upform'); var data = new FormData(form); var xhr = new XMLHttpRequest(); xhr.open('POST','/update',true); xhr.upload.onprogress = function(e){ if(e.lengthComputable){ document.getElementById('status').innerText = 'Upload: ' + Math.round((e.loaded/e.total)*100) + '%'; } }; xhr.onload = function(){ document.getElementById('status').innerText = 'Server: ' + xhr.responseText; }; xhr.send(data); }";
+  html += "</script>";
+  html += "</div>";
+  html += getHTMLFooter();
+  server.send(200, "text/html", html);
+}
+
+void handleUpdateUpload() {
+  HTTPUpload& upload = server.upload();
+  static bool authorized = false;
+  if (upload.status == UPLOAD_FILE_START) {
+    String filename = upload.filename;
+    Serial.printf("Update: Start %s\n", filename.c_str());
+    String pw = server.arg("password");
+    if (pw != String(OTA_PASSWORD)) {
+      Serial.println("❌ Update: Auth failed");
+      authorized = false;
+      return;
+    }
+    authorized = true;
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
+      Update.printError(Serial);
+    } else {
+      Serial.println("⏳ Update: Begin");
+    }
+  } else if (upload.status == UPLOAD_FILE_WRITE) {
+    if (!authorized) return;
+    if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
+      Update.printError(Serial);
+    }
+  } else if (upload.status == UPLOAD_FILE_END) {
+    if (!authorized) return;
+    if (Update.end(true)) {
+      Serial.printf("✅ Update: Erfolgreich (%u bytes)\n", upload.totalSize);
+    } else {
+      Update.printError(Serial);
+    }
+    authorized = false;
+  } else if (upload.status == UPLOAD_FILE_ABORTED) {
+    Serial.println("⚠️ Update: Aborted");
+    Update.end();
+    authorized = false;
+  }
 }
 
 // ======================================================
@@ -853,6 +926,9 @@ String getHTMLHeader(String activeTab) {
   html += "<a href='/sound' class='tab ";
   html += (activeTab == "sound" ? "active" : "");
   html += "'>🔊 Sound</a>";
+  html += "<a href='/update' class='tab ";
+  html += (activeTab == "update" ? "active" : "");
+  html += "'>🔁 Update</a>";
 #ifdef MQTT_ENABLED
   html += "<a href='/mqtt' class='tab ";
   html += (activeTab == "mqtt" ? "active" : "");
