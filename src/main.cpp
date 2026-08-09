@@ -172,7 +172,7 @@ String relayNames[8] = {
 
 // ---------- AC Dimmer Zustand & Config ----------
 uint8_t acDimmerBrightness = 0;         // AC Dimmer Helligkeit (0-255)
-String acDimmerName = "AC Dimmer";       // Name für Web UI / HA
+String acDimmerName = "Aussenlampe Strasse";       // Name für Web UI / HA
 bool acDimmerHAEnabled = true;           // In HA anzeigen
 
 // ---------- HTTP Trigger Konfiguration ----------
@@ -265,7 +265,7 @@ void setup() {
   }
 
   // AC Dimmer Config aus NVS laden
-  acDimmerName = preferences.getString("ac_name", "AC Dimmer");
+  acDimmerName = preferences.getString("ac_name", "Aussenlampe Strasse");
   acDimmerHAEnabled = preferences.getBool("ac_en", true);
   Serial.println("💾 AC Dimmer Config geladen: Name=" + acDimmerName + ", HA=" + String(acDimmerHAEnabled));
   
