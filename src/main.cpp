@@ -79,6 +79,7 @@ void toggleRelay(int index);
 void setACDimmerBrightness(uint8_t brightness);
 void handleACDimmer();
 void handleSaveSpecial();
+void handleSaveAussen();
 void publishACDimmerState();
 
 // ---------- I2C Setup ----------
@@ -96,7 +97,7 @@ HardwareSerial SoundSerial(2);
 // ---------- PWM Setup für AC Dimmer ----------
 #define AC_DIMMER_PIN 2          // GPIO2 für AC Dimmer YYAC-3S (220V) ⚠️ Boot-kritisch!
 #define PWM_CHANNEL_AC 0         // LEDC Kanal 0 für AC Dimmer
-#define PWM_FREQ 5000            // 5kHz Frequenz
+#define PWM_FREQ 50              // 50 Hz entsprechend dem 50Hz Stromnetz!
 #define PWM_RESOLUTION 8         // 8-bit Resolution (0-255)
 
 // DY-HV8F Direkte UART-Befehle (basierend auf gemini2.py)
@@ -174,6 +175,11 @@ String relayNames[8] = {
 uint8_t acDimmerBrightness = 0;         // AC Dimmer Helligkeit (0-255)
 String acDimmerName = "Aussenlampe Strasse";       // Name für Web UI / HA
 bool acDimmerHAEnabled = true;           // In HA anzeigen
+// Aussenlampe Auto (Dusk/Dawn) Einstellungen
+bool aussenAutoEnabled = false;
+int aussenMinPercent = 20;   // minimaler Helligkeits-Prozentwert
+int aussenMaxPercent = 100;  // maximaler Helligkeits-Prozentwert
+int aussenDaemmerungMinutes = 30; // Dämmerungs-Span (Minuten)
 
 // ---------- HTTP Trigger Konfiguration ----------
 struct HTTPTrigger {
@@ -267,6 +273,10 @@ void setup() {
   // AC Dimmer Config aus NVS laden
   acDimmerName = preferences.getString("ac_name", "Aussenlampe Strasse");
   acDimmerHAEnabled = preferences.getBool("ac_en", true);
+  aussenAutoEnabled = preferences.getBool("ac_auto", false);
+  aussenMinPercent = preferences.getInt("ac_min", 20);
+  aussenMaxPercent = preferences.getInt("ac_max", 100);
+  aussenDaemmerungMinutes = preferences.getInt("ac_daem", 30);
   Serial.println("💾 AC Dimmer Config geladen: Name=" + acDimmerName + ", HA=" + String(acDimmerHAEnabled));
   
   // HTTP-Trigger aus NVS laden
@@ -472,6 +482,7 @@ void setup() {
   // AC Dimmer Routen
   server.on("/kronleuchter", handleACDimmer);
   server.on("/savespecial", handleSaveSpecial);
+  server.on("/saveaussen", handleSaveAussen);
   
 #ifdef MQTT_ENABLED
   server.on("/mqtt", handleMQTT);
@@ -728,6 +739,8 @@ void loop() {
   if (millis() - lastSolarCheck >= 60000) {
     calculateSunTimes();
     checkSolarTimers();
+    // Aussenlampe Update ebenfalls einmal pro Minute
+    updateAussenlampe();
     lastSolarCheck = millis();
   }
   
@@ -1262,6 +1275,29 @@ void handleTime() {
   html += "</form>";
   html += "</div>";
   
+  // Aussenlampe (YYAC-3S) - Dusk/Dawn Abschnitt
+  html += "<h4>### Aussenlampe Strasse (GPIO2 - YYAC-3S)</h4>";
+  html += "<div class='card'>";
+  html += "<form id='aussenForm'>";
+  String aChecked = aussenAutoEnabled ? " checked" : "";
+  html += "<div style='display:flex;gap:8px;align-items:center;margin-bottom:8px;'>";
+  html += "<label style='min-width:120px;font-weight:bold;color:#4caf50;'>Auto aktiv:</label>";
+  html += "<input type='checkbox' id='aussenEnabled'" + aChecked + ">";
+  html += "</div>";
+  html += "<div style='display:flex;gap:8px;align-items:center;margin-bottom:8px;'>";
+  html += "<label style='min-width:120px;'>Min %:</label><input type='number' id='aussenMin' min='0' max='100' value='" + String(aussenMinPercent) + "' style='width:80px;'>";
+  html += "<label style='min-width:80px;'>Max %:</label><input type='number' id='aussenMax' min='0' max='100' value='" + String(aussenMaxPercent) + "' style='width:80px;'>";
+  html += "</div>";
+  html += "<div style='display:flex;gap:8px;align-items:center;margin-bottom:8px;'>";
+  html += "<label style='min-width:120px;'>Dämmerung (Min):</label><input type='number' id='aussenDaem' min='1' max='180' value='" + String(aussenDaemmerungMinutes) + "' style='width:80px;'>";
+  html += "</div>";
+  html += "<div style='text-align:right;'><button type='button' onclick='saveAussen()' class='btn btn-on'>💾 Speichern</button></div>";
+  html += "</form>";
+  html += "<script>";
+  html += "function saveAussen(){ var enabled = document.getElementById('aussenEnabled').checked ? '1' : '0'; var min = document.getElementById('aussenMin').value; var max = document.getElementById('aussenMax').value; var daem = document.getElementById('aussenDaem').value; var xhr = new XMLHttpRequest(); xhr.open('POST','/saveaussen',true); xhr.setRequestHeader('Content-Type','application/x-www-form-urlencoded'); xhr.onload = function(){ if(xhr.status===200){ alert('✅ Aussenlampe gespeichert'); location.reload(); } else { alert('❌ Fehler: ' + xhr.responseText); } }; xhr.send('enabled=' + enabled + '&min=' + encodeURIComponent(min) + '&max=' + encodeURIComponent(max) + '&daem=' + encodeURIComponent(daem)); }";
+  html += "</script>";
+  html += "</div>";
+
   // Bestehende Timer anzeigen
   html += "<h4>📋 Konfigurierte Solar-Timer</h4>";
   html += "<div class='card'>";
@@ -2442,6 +2478,122 @@ void handleACDimmer() {
   }
   server.sendHeader("Location", "/");
   server.send(303);
+}
+
+// Berechne Helligkeit in Prozent basierend auf Dämmerungszeit (Minuten)
+int berechneHelligkeit(int aktuelleMinute, int sunriseMinute, int sunsetMinute) {
+  int minP = aussenMinPercent;
+  int maxP = aussenMaxPercent;
+  int daem = aussenDaemmerungMinutes;
+  int dayMinutes = 24 * 60;
+
+  // Helper: normalize minute to [0,1440)
+  auto norm = [&](int m){ while(m < 0) m += dayMinutes; while(m >= dayMinutes) m -= dayMinutes; return m; };
+  int sRise = norm(sunriseMinute);
+  int sSet = norm(sunsetMinute);
+
+  int morningStart = norm(sRise - daem);
+  int morningEnd = sRise; // reach max at sunrise
+  int eveningStart = sSet; // start dimming at sunset
+  int eveningEnd = norm(sSet + daem);
+
+  // If in full day range (after sunrise and before sunset) -> max
+  bool inDay;
+  if (sRise <= sSet) {
+    inDay = (aktuelleMinute >= sRise && aktuelleMinute < sSet);
+  } else {
+    // Polar or wrap-around (rare) - treat accordingly
+    inDay = !(aktuelleMinute >= sSet && aktuelleMinute < sRise);
+  }
+  if (inDay) return maxP;
+
+  // Morning ramp (from morningStart .. morningEnd)
+  if (morningStart <= morningEnd) {
+    if (aktuelleMinute >= morningStart && aktuelleMinute <= morningEnd) {
+      float frac = float(aktuelleMinute - morningStart) / float(max(1, morningEnd - morningStart));
+      return minP + int(frac * (maxP - minP));
+    }
+  } else {
+    // Wrapped morning interval
+    if (aktuelleMinute >= morningStart || aktuelleMinute <= morningEnd) {
+      int span = (dayMinutes - morningStart) + morningEnd;
+      int rel = (aktuelleMinute >= morningStart) ? (aktuelleMinute - morningStart) : (dayMinutes - morningStart + aktuelleMinute);
+      float frac = float(rel) / float(max(1, span));
+      return minP + int(frac * (maxP - minP));
+    }
+  }
+
+  // Evening ramp (from eveningStart .. eveningEnd)
+  if (eveningStart <= eveningEnd) {
+    if (aktuelleMinute >= eveningStart && aktuelleMinute <= eveningEnd) {
+      float frac = float(aktuelleMinute - eveningStart) / float(max(1, eveningEnd - eveningStart));
+      return maxP - int(frac * (maxP - minP));
+    }
+  } else {
+    // Wrapped evening interval
+    if (aktuelleMinute >= eveningStart || aktuelleMinute <= eveningEnd) {
+      int span = (dayMinutes - eveningStart) + eveningEnd;
+      int rel = (aktuelleMinute >= eveningStart) ? (aktuelleMinute - eveningStart) : (dayMinutes - eveningStart + aktuelleMinute);
+      float frac = float(rel) / float(max(1, span));
+      return maxP - int(frac * (maxP - minP));
+    }
+  }
+
+  // Default: minimal
+  return minP;
+}
+
+// Aktualisiert die Aussenlampe entsprechend Dämmerungsberechnung
+void updateAussenlampe() {
+  if (!aussenAutoEnabled) return;
+  time_t now;
+  struct tm timeinfo;
+  if (!getLocalTime(&timeinfo)) return;
+
+  if (!todaySunTimes.valid) calculateSunTimes();
+
+  int aktuelleMinute = timeinfo.tm_hour * 60 + timeinfo.tm_min;
+  int sunriseMinute = todaySunTimes.sunriseHour * 60 + todaySunTimes.sunriseMinute;
+  int sunsetMinute = todaySunTimes.sunsetHour * 60 + todaySunTimes.sunsetMinute;
+
+  int percent = berechneHelligkeit(aktuelleMinute, sunriseMinute, sunsetMinute);
+  int maxPWM = (1 << PWM_RESOLUTION) - 1;
+  uint8_t pwmValue = (percent * maxPWM) / 100;
+
+  if (pwmValue != acDimmerBrightness) {
+    setACDimmerBrightness(pwmValue);
+#ifdef MQTT_ENABLED
+    publishACDimmerState();
+#endif
+  }
+}
+
+// HTTP-Handler um Aussenlampe-Einstellungen zu speichern
+void handleSaveAussen() {
+  // Expect POST form data: enabled (0/1), min, max, daem
+  bool enabled = server.hasArg("enabled") && server.arg("enabled") == "1";
+  int minv = server.hasArg("min") ? server.arg("min").toInt() : aussenMinPercent;
+  int maxv = server.hasArg("max") ? server.arg("max").toInt() : aussenMaxPercent;
+  int daem = server.hasArg("daem") ? server.arg("daem").toInt() : aussenDaemmerungMinutes;
+
+  if (minv < 0) minv = 0; if (minv > 100) minv = 100;
+  if (maxv < 0) maxv = 0; if (maxv > 100) maxv = 100;
+  if (daem < 1) daem = 1; if (daem > 1440) daem = 1440;
+
+  aussenAutoEnabled = enabled;
+  aussenMinPercent = minv;
+  aussenMaxPercent = maxv;
+  aussenDaemmerungMinutes = daem;
+
+  preferences.putBool("ac_auto", aussenAutoEnabled);
+  preferences.putInt("ac_min", aussenMinPercent);
+  preferences.putInt("ac_max", aussenMaxPercent);
+  preferences.putInt("ac_daem", aussenDaemmerungMinutes);
+
+  // Apply immediately
+  updateAussenlampe();
+
+  server.send(200, "application/json", "{\"success\":true}");
 }
 
 void handleSaveSpecial() {
