@@ -81,6 +81,9 @@ void handleACDimmer();
 void handleSaveSpecial();
 void handleSaveAussen();
 void publishACDimmerState();
+// Prototypes for Aussenlampe dusk/dawn functions
+int berechneHelligkeit(int aktuelleMinute, int sunriseMinute, int sunsetMinute);
+void updateAussenlampe();
 
 // ---------- I2C Setup ----------
 #define SDA_PIN 33
