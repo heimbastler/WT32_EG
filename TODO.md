@@ -1,56 +1,78 @@
-Tasmota ist ein faszinierendes Stück Software, das vor allem deshalb so extrem stabil läuft, weil es als kooperatives, ereignisgesteuertes System konzipiert ist und über Jahre hinweg für die Architektur optimiert wurde. Die Zuverlässigkeit stammt nicht aus Glück, sondern aus konsequent angewendeten Design-Patterns.
+# TODO – WT32_EG Firmware Optimization & Restructuring
 
-Wenn du dein eigenes System auf ein ähnliches Stabilitätsniveau heben möchtest, kannst du die folgenden Kern-Strategien aus der Tasmota-Architektur ableiten und in deinem Code implementieren:
+Ziel dieses Refactoring-Passes ist es, die Firmware in Bezug auf **Stabilität, Ausfallsicherheit und Wartbarkeit** auf Tasmota-Niveau zu heben.
 
-1. Die Kern-Architektur von Tasmota
-Tasmota arbeitet nach dem Prinzip einer Non-blocking Event Loop (nicht-blockierende Hauptschleife). Anstatt dass Funktionen darauf warten, dass etwas passiert, registrieren sich Subsysteme (Sensoren, Timer, Webserver) als Event-Listener an zentraler Stelle an.
+---
 
-Strategie: Kooperatives Multitasking statt delay()
-In Tasmota blockiert kein Treiber die Ausführung. Wenn ein Sensor 2 Sekunden zum Messen braucht, merkt sich Tasmota den Startzeitpunkt und schaut in einer späteren Schleife nach, ob das Ergebnis da ist.
+## 🏗️ Phase 1: Kritische Stabilität & Systemschutz (Höchste Priorität)
 
- * Für deinen Code: Nutze konsequent millis()-Timer (wie in den vorherigen Beispielen gezeigt). Sobald eine Funktion aufgerufen wird, muss sie ihre Arbeit blitzschnell erledigen und die Kontrolle an die loop() zurückgeben.
+- [ ] **1.1 Task Watchdog Timer (TWDT) implementieren**
+  - [ ] Hardware-Watchdog via `esp_task_wdt_init()` im `setup()` aktivieren (z. B. 10s Timeout).
+  - [ ] `esp_task_wdt_reset()` in der `loop()` einbauen, um Aufhängungen / Deadlocks abzufangen.
 
-2. Die Tasmota "Rules" Engine (Ereignisgesteuertes Design)
-Die legendäre Zuverlässigkeit der Tasmota-Rules basiert auf dem Publisher-Subscriber-Muster (Beobachter-Muster).
+- [ ] **1.2 Heap-Speicher & WebServer-Crashes verhindern**
+  - [ ] Große String-Verkettungen im Webserver refactorn (`html += "..."` verursacht Heap-Fragmentierung).
+  - [ ] `html.reserve(4096)` vor dem Zusammenbauen nutzen oder auf `server.sendContent()` (Chunked Transfer) umstellen.
+  - [ ] Unvollständige Routen in `handleSaveHTTP()` reparieren und mit sauberen Fehlermeldungen/Timeouts absichern.
 
-Wenn ein Timer abläuft, "schreit" das System ein Event in den Raum (z. B. Clock#Timer=1). Welche Regel darauf hört und was sie tut, ist dem Timer völlig egal.
+- [ ] **1.3 I²C-Bus Recovery (PCA9535)**
+  - [ ] Routine zur Bus-Recovery (Clock-Toggling) vor `Wire.begin()` einfügen, falls der Bus blockiert ist (SDA/SCL stuck LOW).
+  - [ ] Fehlertoleranz bei I²C-Schreibvorgängen einbauen (Return-Codes von `Wire.endTransmission()` prüfen).
 
-Code-Strategie für dein System: Entkopplung
-Trennte die Erkennung eines Zustands strikt von der Aktion.
+- [ ] **1.4 Flash-Schutz (NVS / Preferences)**
+  - [ ] Nur in den Flash schreiben, wenn sich Werte tatsächlich geändert haben.
+  - [ ] `preferences.end()` nach jedem Lese-/Schreibvorgang aufrufen, um Corruptions bei Stromausfall zu vermeiden.
 
- * Schlecht: Der NTP-Timer-Code ruft direkt digitalWrite(22, HIGH) auf.
- * Gut (Tasmota-Style): Der NTP-Timer ändert nur den globalen Zustand oder wirft ein Event. Ein separates Licht-Management-Modul prüft diesen Zustand und steuert die Hardware an.
-   Dadurch verhinderst du, dass sich verschiedene Timer (z. B. dein Sunset-Timer und der DoorBird-HTTP-Trigger) gegenseitig mitten im Code überschreiben oder inkonsistente Zustände erzeugen.
+---
 
-3. Strategien zur Vermeidung von Speicher-Abstürzen (RAM-Management)
-Die häufigste Ursache für plötzliche Reboots bei selbstgeschriebenem ESP32-Code (besonders bei Systemen mit Web-UI) sind Out of Memory (OOM)-Fehler oder Speicherfragmentierung. Tasmota fängt dies durch intelligentes Memory-Management ab.
+## 🗂️ Phase 2: Architektur-Refactoring (Modul-Auslagerung)
 
-Strategie: Verzicht auf dynamische Speicherallokation
-Tasmota vermeidet weitgehend die Nutzung der C++ Klasse String im laufenden Betrieb, da das ständige Erstellen, Erweitern und Löschen von Strings den RAM wie Schweizer Käse durchlöchert (Fragmentierung).
+- [ ] **2.1 Projektstruktur anlegen**
+  - Ordnerstruktur im Projekt erstellen:
+    - `src/config.h`
+    - `src/hardware/`
+    - `src/network/`
+    - `src/storage/`
 
- * Für deinen Code:
-   * Nutze für feste Texte oder Puffer klassische C-Character-Arrays (char buffer[64]) statt String.
-   * Wenn du JSON verwendest (z. B. für die Kommunikation mit der DoorBird oder Weboberfläche), nutze die Bibliothek ArduinoJson und verwende dort StaticJsonDocument statt DynamicJsonDocument. Das reduziert Fragmentierung dramatisch.
+- [ ] **2.2 Hardware-Module auslagern**
+  - [ ] `relays.h / .cpp`: PCA9535-Ansteuerung und Relais-Zustände kapseln (`Relays::init()`, `Relays::set()`).
+  - [ ] `sound.h / .cpp`: UART Sound-Modul-Ansteuerung kapseln.
 
-4. Defensives Netzwerk- & State-Management
-Wenn bei Tasmota das WLAN oder das Netzwerk abbricht, läuft das System ungerührt weiter. Die Relais schalten trotzdem exakt nach internzeitlicher Uhr.
+- [ ] **2.3 Netzwerk- & Server-Module auslagern**
+  - [ ] `eth_manager.h / .cpp`: Ethernet-Verbindung, Events (`ARDUINO_EVENT_ETH_GOT_IP`) und Reconnects verwalten.
+  - [ ] `web_server.h / .cpp`: Alle HTTP-Routen (`handleRoot`, `handleSave`, API) auslageren.
+  - [ ] `ntp_timer.h / .cpp`: NTP-Abgleich und Astro-/Sonnen-Timer auslagern.
 
-Code-Strategie: Asynchrone Webserver & Unabhängigkeit
+- [ ] **2.4 Speicher-Management auslagern**
+  - [ ] `config_store.h / .cpp`: Laden und Speichern von NVS-Einstellungen isolieren.
 
- * Asynchroner Webserver: Wenn du Netzwerk-Abfragen oder Web-UIs baust, nutze Bibliotheken wie ESPAsyncWebServer. Diese laufen in einem eigenen System-Task. Wenn ein Browser-Aufruf mal hängt oder die Gegenseite antwortet nicht, blockiert das nicht deine Hauptlogik.
- * Der "Safe Mode" für Variablen: Setze deine Hardware-Pins niemals direkt auf Basis von volatilen Netzwerkinhalten. Validiere jeden HTTP-Input rigoros, bevor er verarbeitet wird.
+- [ ] **2.5 `main.cpp` aufräumen**
+  - [ ] `setup()` auf rein modulare Aufrufe reduzieren (`Relays::init()`, `ETHManager::init()`, etc.).
+  - [ ] `loop()` schlank halten (nur Ausführung der Modul-`loop()`s und WDT-Reset).
 
-5. Das Sicherheitsnetz: Der Watchdog
-Tasmota nutzt intensiv den Hardware- und Software-Watchdog des ESP. Wenn die Hauptschleife für mehr als ein paar Sekunden einfriert (z. B. weil eine while-Schleife auf eine Netzwerkantwort wartet), startet der Watchdog das System neu.
+---
 
- * Für deinen Code: Du kannst den Task-Watchdog (TWDT) des ESP32 explizit in deinem Code aktivieren. Sollte dein Code durch einen unvorhergesehenen Fehler einfrieren, stellt der Watchdog sicher, dass das System wieder hochfährt.
+## 🌐 Phase 3: Netzwerksicherheit & Event-Resilienz
 
-## Zusammenfassender Bauplan für dein eigenes System:
- * void loop() darf nur der "Verteiler" sein, der über millis() Funktionen aufruft.
- * Jede Funktion muss sofort (in wenigen Millisekunden) fertig sein.
- * Vermeide String-Objekte im globalen Raum; setze auf feste Puffergrößen.
- * Nutze für das Dimmen und die Bewegungsmelder-Logik einen klaren Zustandsautomaten (switch(state)), statt verschachtelter if-Bedingungen.
+- [ ] **3.1 Ethernet-Events verwalten**
+  - [ ] Event-Listener für `ARDUINO_EVENT_ETH_DISCONNECTED` und `ARDUINO_EVENT_ETH_GOT_IP` registrieren.
+  - [ ] Automatische Re-Initialisierung von mDNS, Webserver und Timer nach Verbindungsverlust sicherstellen.
 
-## Geplante Modul-Implementierungen:
- * [ ] **PWM Dimmer Module** - Für die Steuerung von LED- und Glühlampen mittels PWM-Signal (Pulsweitenmodulation)
- * [ ] **AC Triac Dimmer Module** - Für die Steuerung von AC-Last mittels Triac und Zero-Crossing-Detection (für Glühlampen, Heizwiderstände, etc.)
+- [ ] **3.2 Timeouts für UART & I/O**
+  - [ ] Blockierende Wartereichen bei der Kommunikation mit dem Sound-Modul durch non-blocking `millis()`-Timeouts ersetzen.
+
+---
+
+## ⏱️ Phase 4: Timer- & Logik-Optimierung
+
+- [ ] **4.1 Sonnen- / Astro-Timer überarbeiten**
+  - [ ] Abgleich von Festzeit-Fenstern (`±5 Sekunden`) auf Zustandssystem umstellen (Vergleich mit POSIX `time_t` / `struct tm`).
+  - [ ] Sicherstellen, dass keine Schaltvorgänge durch NTP-Zeitsprünge ausgelassen werden.
+
+---
+
+## ⚙️ Phase 5: Hardware & Boot-Pins Review
+
+- [ ] **5.1 Strapping-Pin Prüfung**
+  - [ ] Hardware/Schaltung von `GPIO15` (`SOUND_TX`), `GPIO12`, `GPIO0`, `GPIO2`, `GPIO4` und `GPIO5` prüfen.
+  - [ ] Sicherstellen, dass Peripheriegeräte (Sound-Modul etc.) beim Booten kein unzulässiges Potential anlegen (Bootloader-Trap vermeiden).
