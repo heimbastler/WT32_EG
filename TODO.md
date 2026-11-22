@@ -2,6 +2,59 @@
 
 Ziel dieses Refactoring-Passes ist es, die Firmware in Bezug auf **Stabilität, Ausfallsicherheit und Wartbarkeit** auf Tasmota-Niveau zu heben.
 
+Der bisherige Funktionsumfang – Relaissteuerung, DY-HV8F-Sounds, NTP, MQTT, OTA, HTTP-Trigger und das bestehende Web-Interface – ist vollständig zu erhalten.
+
+---
+
+## 📋 Übernahme von WT32_KG
+
+- [ ] **A1 Web-UI modernisieren**
+  - [ ] Gemeinsames Dark-Mode-Layout mit Navigation, Statuskarten, Buttons und Infoboxen übernehmen.
+  - [ ] Aktive Reiter und eigene Seiten für Home, MQTT, Info und Edit bereitstellen.
+  - [ ] Bestehende EG-Funktionen in die Home-Seite integrieren: 8 Relais, HTTP-Trigger, Sound-Auswahl und Systemstatus.
+  - [ ] HTTP-Ausgabe speicherschonend als Chunked Transfer aus Flash streamen; große `String`-Verkettungen vermeiden.
+  - [ ] Bestehende Funktionen und Routen dürfen durch die Umstellung nicht entfernt oder umbenannt werden.
+
+- [ ] **A2 Live-Status & gezielte Updates**
+  - [ ] Gebündelte Statusroute `/home_state` mit Relais-, System- und optionalem Eingangs-/Temperaturstatus ergänzen.
+  - [ ] Polling nur ausführen, solange die Home-Seite sichtbar ist.
+  - [ ] Single-Flight-Polling mit 1-s-Pause, 5-s-Timeout und Fehler-Backoff implementieren.
+  - [ ] Nur tatsächlich geänderte DOM-Elemente aktualisieren.
+  - [ ] Bestehende Statusanzeigen erhalten und mit der neuen Route kompatibel halten.
+
+- [ ] **A3 Persistente Konfiguration absichern**
+  - [ ] Relaisnamen, MQTT-Einstellungen und HTTP/Sound-Trigger in `Preferences` speichern.
+  - [ ] Unveränderte Werte nicht erneut in NVS schreiben.
+  - [ ] Namen serverseitig begrenzen und Sonderzeichen korrekt HTML-/JSON-escapen.
+  - [ ] Gespeicherte Werte beim Neustart unverändert laden.
+  - [ ] `Preferences::end()` nach Lese- und Schreibzugriffen schließen.
+
+- [ ] **A4 Eingabeprüfung & sichere APIs**
+  - [ ] Strikte Ganzzahl- und Indexprüfung für alle HTTP-Routen ergänzen.
+  - [ ] MQTT-Port auf gültigen Bereich 1–65535 begrenzen.
+  - [ ] HTTP-Trigger-Indizes, Relaisindizes und Soundnummern prüfen.
+  - [ ] Fehlerhafte Parameter mit HTTP-Fehler und verständlicher Antwort behandeln.
+  - [ ] Bestehende Legacy-Routen weiterhin als Rückwärtskompatibilität bereitstellen.
+
+- [ ] **A5 ESP-NOW prüfen**
+  - [ ] Erforderlichkeit für WT32_EG klären; keine Hardware- oder API-Annahme ohne Prüfpunkt übernehmen.
+  - [ ] Falls aktiviert: Nachrichtentypen, Nutzdatenlänge und bekannte Client-Typen validieren.
+  - [ ] Namen sicher terminieren und unbekannte Typen kontrolliert behandeln.
+  - [ ] ESP-NOW-Pairing und Client-Status in einer eigenen Seite anzeigen.
+
+- [ ] **A6 Optionale KG-Funktionen nach Hardwareprüfung**
+  - [ ] MCP23017-Eingänge nur nach Klärung von Verkabelung und Adresse integrieren.
+  - [ ] MPR121-Touchboards nur mit Level-Shifter, 5-V/3,3-V-Pegelanpassung und IRQ-Prüfung aktivieren.
+  - [ ] DS18B20 nur nach definierter GPIO-, Pull-up- und Sensorprüfung ergänzen.
+  - [ ] LED-/AC-Dimmer nur bei tatsächlich angeschlossener Hardware integrieren.
+  - [ ] Cover/Rollladensteuerung nur mit Relaispaaren und realen Fahrzeiten übernehmen.
+
+- [ ] **A7 Fehlerdiagnose & Validierung**
+  - [ ] Host-Regressionstests für Handler-Ausgabe, HTTP-Framing und Eingabegrenzen ergänzen.
+  - [ ] Polling-, Dimmer- und Speichertests hinzufügen, sofern die jeweiligen Features übernommen werden.
+  - [ ] Tatsächliche Response-Größen, Ladezeiten und ESP32-Heap messen.
+  - [ ] Nach jedem Upload Browser-, Hardware-, MQTT- und OTA-Prüfung durchführen.
+
 ---
 
 ## 🏗️ Phase 1: Kritische Stabilität & Systemschutz (Höchste Priorität)
@@ -28,11 +81,10 @@ Ziel dieses Refactoring-Passes ist es, die Firmware in Bezug auf **Stabilität, 
 ## 🗂️ Phase 2: Architektur-Refactoring (Modul-Auslagerung)
 
 - [ ] **2.1 Projektstruktur anlegen**
-  - Ordnerstruktur im Projekt erstellen:
-    - `src/config.h`
-    - `src/hardware/`
-    - `src/network/`
-    - `src/storage/`
+  - `src/config.h`
+  - `src/hardware/`
+  - `src/network/`
+  - `src/storage/`
 
 - [ ] **2.2 Hardware-Module auslagern**
   - [ ] `relays.h / .cpp`: PCA9535-Ansteuerung und Relais-Zustände kapseln (`Relays::init()`, `Relays::set()`).
@@ -40,7 +92,7 @@ Ziel dieses Refactoring-Passes ist es, die Firmware in Bezug auf **Stabilität, 
 
 - [ ] **2.3 Netzwerk- & Server-Module auslagern**
   - [ ] `eth_manager.h / .cpp`: Ethernet-Verbindung, Events (`ARDUINO_EVENT_ETH_GOT_IP`) und Reconnects verwalten.
-  - [ ] `web_server.h / .cpp`: Alle HTTP-Routen (`handleRoot`, `handleSave`, API) auslageren.
+  - [ ] `web_server.h / .cpp`: Alle HTTP-Routen (`handleRoot`, `handleSave`, API) auslagern.
   - [ ] `ntp_timer.h / .cpp`: NTP-Abgleich und Astro-/Sonnen-Timer auslagern.
 
 - [ ] **2.4 Speicher-Management auslagern**
@@ -59,7 +111,7 @@ Ziel dieses Refactoring-Passes ist es, die Firmware in Bezug auf **Stabilität, 
   - [ ] Automatische Re-Initialisierung von mDNS, Webserver und Timer nach Verbindungsverlust sicherstellen.
 
 - [ ] **3.2 Timeouts für UART & I/O**
-  - [ ] Blockierende Wartereichen bei der Kommunikation mit dem Sound-Modul durch non-blocking `millis()`-Timeouts ersetzen.
+  - [ ] Blockierende Wartezeiten bei der Kommunikation mit dem Sound-Modul durch non-blocking `millis()`-Timeouts ersetzen.
 
 ---
 
@@ -75,4 +127,13 @@ Ziel dieses Refactoring-Passes ist es, die Firmware in Bezug auf **Stabilität, 
 
 - [ ] **5.1 Strapping-Pin Prüfung**
   - [ ] Hardware/Schaltung von `GPIO15` (`SOUND_TX`), `GPIO12`, `GPIO0`, `GPIO2`, `GPIO4` und `GPIO5` prüfen.
-  - [ ] Sicherstellen, dass Peripheriegeräte (Sound-Modul etc.) beim Booten kein unzulässiges Potential anlegen (Bootloader-Trap vermeiden).
+  - [ ] Sicherstellen, dass Peripheriegeräte beim Booten kein unzulässiges Potential anlegen (Bootloader-Trap vermeiden).
+
+---
+
+## ✅ Abschlussbedingungen
+
+- [ ] Bestehende Relais-, Sound-, Trigger-, MQTT-, OTA-, NTP- und Web-UI-Funktionen bleiben funktionsfähig.
+- [ ] Neue WT32_KG-Features wurden nur übernommen, wenn Hardware und Konfiguration dies zulassen.
+- [ ] Firmware baut für alle vorgesehenen PlatformIO-Umgebungen.
+- [ ] Hosttests und reale Hardwaretests sind erfolgreich dokumentiert.
