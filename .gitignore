@@ -18,6 +18,7 @@
 *.map
 
 # Config files (do not commit sensitive data)
+/config.h
 src/config.h
 src/secure_config.h
 
