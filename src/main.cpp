@@ -36,6 +36,8 @@
 #include <Adafruit_PCA9535.h>
 #include <time.h>
 #include <SolarCalculator.h>
+#include "html_utils.h"
+#include "index_validation.h"
 
 #ifdef MQTT_ENABLED
   #include <PubSubClient.h>
@@ -49,7 +51,9 @@ void initNetworking();
 // --- Web Handler Funktionsprototypen ---
 void handleRoot();
 void handleHome();
+void handleHomeState();
 void handleToggle();
+void handleEdit();
 void handleInfo();
 void handleTime();
 void handleSaveTime();
@@ -81,6 +85,10 @@ void handleACDimmer();
 void handleSaveSpecial();
 void handleSaveAussen();
 void publishACDimmerState();
+#ifdef MQTT_ENABLED
+void handleMQTT();
+void handleSaveMQTT();
+#endif
 // Prototypes for Aussenlampe dusk/dawn functions
 int berechneHelligkeit(int aktuelleMinute, int sunriseMinute, int sunsetMinute);
 void updateAussenlampe();
@@ -160,6 +168,9 @@ Preferences preferences;
 
 // ---------- Zustandsspeicher ----------
 uint8_t relayState[8];   // 1 PCA9535 Expander mit 8 Ausgängen (R16-R23)
+uint32_t bootHeapFree = 0;
+uint32_t bootHeapLargest = 0;
+uint32_t bootHeapMinimum = 0;
 
 // ---------- Relaisnamen, Index entspricht R16...R23 ----------
 // Namen sind editierbar über Web UI und werden in Preferences gespeichert
@@ -172,6 +183,13 @@ String relayNames[8] = {
   "Relais 21",  // R21, idx 5
   "Relais 22",  // R22, idx 6
   "Relais 23"   // R23, idx 7
+};
+String relayHATypes[8] = {
+  "switch", "switch", "switch", "switch",
+  "switch", "switch", "switch", "switch"
+};
+bool relayHAEnabled[8] = {
+  true, true, true, true, true, true, true, true
 };
 
 // ---------- AC Dimmer Zustand & Config ----------
@@ -237,9 +255,32 @@ void sendHomeAssistantDiscovery();
 // ======================================================
 // SETUP
 // ======================================================
+String getResetReasonName() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "Power-On";
+    case ESP_RST_EXT: return "External Reset";
+    case ESP_RST_SW: return "Software Reset";
+    case ESP_RST_PANIC: return "Exception/Panic";
+    case ESP_RST_INT_WDT: return "Interrupt Watchdog";
+    case ESP_RST_TASK_WDT: return "Task Watchdog";
+    case ESP_RST_WDT: return "Other Watchdog";
+    case ESP_RST_DEEPSLEEP: return "Deep Sleep";
+    case ESP_RST_BROWNOUT: return "Brownout";
+    case ESP_RST_SDIO: return "SDIO";
+    default: return "Unknown";
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   delay(1000);
+  bootHeapFree = ESP.getFreeHeap();
+  bootHeapLargest = ESP.getMaxAllocHeap();
+  bootHeapMinimum = ESP.getMinFreeHeap();
+  Serial.println("🩺 Boot-Diagnose:");
+  Serial.println("   Reset-Grund: " + getResetReasonName());
+  Serial.printf("   Freier Heap: %u Bytes\n", bootHeapFree);
+  Serial.printf("   Größter freier Block: %u Bytes\n", bootHeapLargest);
   
   Serial.println("\n\n╔══════════════════════════════════════════════════════════╗");
   Serial.println("║       WT32_EG - Smart Home Controller (Ethernet)       ║");
@@ -271,6 +312,8 @@ void setup() {
     if (savedName.length() > 0) {
       relayNames[i] = savedName;
     }
+    relayHATypes[i] = preferences.getString(("relay_" + String(i + 16) + "_hatype").c_str(), "switch");
+    relayHAEnabled[i] = preferences.getBool(("relay_" + String(i + 16) + "_ha_en").c_str(), true);
   }
 
   // AC Dimmer Config aus NVS laden
@@ -448,6 +491,9 @@ void setup() {
   
   if (mqttConfig.enabled) {
     mqttClient.setServer(mqttConfig.server.c_str(), mqttConfig.port);
+    if (!mqttClient.setBufferSize(1024)) {
+      Serial.println("❌ MQTT-Puffer konnte nicht auf 1024 Bytes vergrößert werden");
+    }
     mqttClient.setCallback(mqttCallback);
     Serial.println("✅ MQTT konfiguriert: " + mqttConfig.server + ":" + String(mqttConfig.port));
   }
@@ -456,7 +502,9 @@ void setup() {
   // --- Webserver Routen ---
   server.on("/", handleRoot);
   server.on("/home", handleHome);
+  server.on("/home_state", handleHomeState);
   server.on("/toggle", handleToggle);
+  server.on("/edit", handleEdit);
   server.on("/info", handleInfo);
   server.on("/time", handleTime);
   server.on("/savetime", handleSaveTime);
@@ -742,12 +790,9 @@ void loop() {
   if (millis() - lastSolarCheck >= 60000) {
     calculateSunTimes();
     checkSolarTimers();
-    // Aussenlampe Update ebenfalls einmal pro Minute
     updateAussenlampe();
     lastSolarCheck = millis();
   }
-  
-  delay(10);
 }
 
 // ======================================================
@@ -851,116 +896,252 @@ void toggleRelay(int index) {
 // WEB HANDLER FUNKTIONEN
 // ======================================================
 
-// ===== Gemeinsame HTML-Header-Funktion (Tasmota Dark Style) =====
-String getHTMLHeader(String activeTab) {
-  String html = "<html><head>";
-  html += "<meta charset='UTF-8'>";
-  html += "<title>WT32_EG</title>";
-  html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
-  html += "<style>";
-  // Tasmota Dark Mode Style
-  html += "body{font-family:Verdana,Arial,sans-serif;margin:0;padding:0;background:#1a1a1a;color:#eee;font-size:12px;}";
-  html += ".container{max-width:600px;margin:0 auto;background:#252525;overflow:hidden;}";
-  html += "h2{color:#eee;text-align:center;padding:12px 10px;font-size:16px;margin:0;background:#1fa3ec;font-weight:normal;}";
-  html += "h3{color:#eee;margin:12px 8px 8px 8px;border-left:2px solid #1fa3ec;padding-left:8px;font-size:14px;font-weight:normal;}";
-  
-  // Tab-Navigation (Tasmota-Style)
-  html += ".tabs{display:flex;background:#1a1a1a;margin:0;padding:0;list-style:none;border-bottom:1px solid #333;}";
-  html += ".tab{flex:1;text-align:center;padding:10px 5px;cursor:pointer;background:#1a1a1a;border:none;font-size:12px;color:#aaa;text-decoration:none;display:block;transition:background 0.2s;}";
-  html += ".tab:hover{background:#333;}";
-  html += ".tab.active{background:#1fa3ec;color:#fff;}";
-  
-  // Content Area
-  html += ".content{padding:8px;}";
-  
-  // Button Styles (Tasmota-ähnlich)
-  html += ".btn{padding:6px 10px;margin:2px;border:1px solid #333;border-radius:3px;cursor:pointer;font-size:12px;transition:all 0.2s;min-width:200px;display:inline-block;text-align:center;text-decoration:none;background:#444;color:#eee;}";
-  html += ".btn:hover{background:#555;}";
-  html += ".btn:active{transform:scale(0.98);}";
-  html += ".btn-on{background:#47c266;color:#fff;border-color:#47c266;}";
-  html += ".btn-on:hover{background:#5cd67a;}";
-  html += ".btn-off{background:#d43535;color:#fff;border-color:#d43535;}";
-  html += ".btn-off:hover{background:#e84848;}";
-  
-  // Layout Styles
-  html += ".grid{display:grid;grid-template-columns:1fr;gap:8px;margin:8px 0;}";
-  html += ".btn-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0;}";
-  html += ".card{background:#2a2a2a;padding:8px;border-radius:3px;border:1px solid #333;margin:8px 0;}";
-  
-  // Table Styles
-  html += "table{border-collapse:collapse;width:100%;margin:8px 0;font-size:11px;}";
-  html += "td,th{border:1px solid #333;padding:4px;text-align:left;}";
-  html += "th{background:#1a1a1a;font-weight:bold;color:#999;}";
-  html += "td{background:#2a2a2a;}";
-  
-  // Labels
-  html += "label{color:#aaa;font-size:12px;}";
-  html += "label b{color:#eee;}";
-  html += "</style>";
-  
-  // JavaScript für AJAX-Requests ohne Seiten-Reload
-  html += "<script>";
-  html += "function toggleRelay(r,btnElement){";
-  html += "console.log('Toggle relay '+r);";
-  // OPTIMISTIC UI: Button sofort umschalten für schnelles Feedback
-  html += "var btn=btnElement;";
-  html += "var wasOn=btn.classList.contains('btn-on');";
-  html += "btn.classList.remove('btn-on','btn-off');";
-  html += "btn.classList.add(wasOn?'btn-off':'btn-on');";
-  // Text aktualisieren
-  html += "var parts=btn.innerHTML.split(':');";
-  html += "if(parts.length>1){";
-  html += "btn.innerHTML=parts[0]+': '+(wasOn?'AUS':'EIN');";
-  html += "}";
-  // Request zum Server
-  html += "fetch('/toggle?relay='+r)";
-  html += ".then(response=>response.text())";
-  html += ".then(data=>console.log('Toggle OK'))";
-  html += ".catch(err=>location.reload());";  // Bei Fehler Seite neu laden
-  html += "}";
-  html += "</script>";
-  html += "</head><body>";
-  
-  // Container & Header
-  html += "<div class='container'>";
-  html += "<h2>🏠 WT32_EG</h2>";
-  
-  // Tab-Navigation
-  html += "<div class='tabs'>";
-  html += "<a href='/home' class='tab ";
-  html += (activeTab == "home" ? "active" : "");
-  html += "'>🏠 Home</a>";
-  html += "<a href='/info' class='tab ";
-  html += (activeTab == "info" ? "active" : "");
-  html += "'>ℹ️ Info</a>";
-  html += "<a href='/time' class='tab ";
-  html += (activeTab == "time" ? "active" : "");
-  html += "'>⏰ Time</a>";
-  html += "<a href='/http' class='tab ";
-  html += (activeTab == "http" ? "active" : "");
-  html += "'>🌐 HTTP</a>";
-  html += "<a href='/sound' class='tab ";
-  html += (activeTab == "sound" ? "active" : "");
-  html += "'>🔊 Sound</a>";
-  html += "<a href='/update' class='tab ";
-  html += (activeTab == "update" ? "active" : "");
-  html += "'>🔁 Update</a>";
+// ===== Gemeinsames KG-Layout, angepasst an die vorhandenen EG-Seiten =====
+static const char HTML_HEADER_START[] PROGMEM =
+  "<!DOCTYPE html><html lang='de'><head>"
+  "<meta charset='UTF-8'>"
+  "<title>WT32_EG Controller</title>"
+  "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+  "<style>"
+  "body{font-family:Verdana,Arial,sans-serif;margin:0;padding:0;background:#1a1a1a;color:#eee;font-size:12px;}"
+  ".container{max-width:600px;margin:0 auto;background:#252525;overflow:hidden;}"
+  "h2{color:#eee;text-align:center;padding:12px 10px;font-size:16px;margin:0;background:#1fa3ec;font-weight:normal;}"
+  "h3{color:#eee;margin:12px 8px 8px 8px;border-left:2px solid #1fa3ec;padding-left:8px;font-size:14px;font-weight:normal;}"
+  ".tabs{display:flex;flex-wrap:wrap;background:#1a1a1a;margin:0;padding:0;list-style:none;border-bottom:1px solid #333;}"
+  ".tab{flex:1 0 76px;box-sizing:border-box;white-space:nowrap;text-align:center;padding:10px 5px;cursor:pointer;background:#1a1a1a;border:none;font-size:12px;color:#aaa;text-decoration:none;display:block;transition:background 0.2s;}"
+  ".tab:hover{background:#333;}"
+  ".tab.active{background:#1fa3ec;color:#fff;}"
+  ".content{padding:8px;}"
+  ".btn{box-sizing:border-box;max-width:100%;padding:6px 10px;margin:2px;border:1px solid #333;border-radius:3px;cursor:pointer;font-size:12px;transition:all 0.2s;min-width:200px;display:inline-block;text-align:center;text-decoration:none;background:#444;color:#eee;}"
+  ".btn:hover{background:#555;}"
+  ".btn:active{transform:scale(0.98);}"
+  ".btn-on{background:#47c266;color:#fff;border-color:#47c266;}"
+  ".btn-on:hover{background:#5cd67a;}"
+  ".btn-off{background:#d43535;color:#fff;border-color:#d43535;}"
+  ".btn-off:hover{background:#e84848;}"
+  ".grid{display:grid;grid-template-columns:1fr;gap:8px;margin:8px 0;}"
+  ".btn-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0;}"
+  ".btn-grid .btn{min-width:0;margin:0;overflow-wrap:anywhere;}"
+  ".card{background:#2a2a2a;padding:8px;border-radius:3px;border:1px solid #333;margin:8px 0;}"
+  ".info-box{background:#1a237e;border-color:#3f51b5;margin:15px 0;}"
+  ".info-box p,.info-box li{margin:5px 0;font-size:11px;color:#aaa;}"
+  ".info-box .info-title{font-size:12px;color:#90caf9;}"
+  ".info-box ul,.info-box ol{margin:5px 0;padding-left:20px;}"
+  ".info-box code{background:#333;padding:2px 4px;overflow-wrap:anywhere;}"
+  "table{border-collapse:collapse;width:100%;margin:8px 0;font-size:11px;}"
+  "td,th{border:1px solid #333;padding:4px;text-align:left;}"
+  "th{background:#1a1a1a;font-weight:bold;color:#999;}"
+  "td{background:#2a2a2a;}"
+  "table .btn{min-width:0;}"
+  "input[type='range']{-webkit-appearance:none;width:100%;height:6px;border-radius:3px;background:#444;outline:none;margin:10px 0;}"
+  "input[type='range']::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:16px;height:16px;border-radius:50%;background:#1fa3ec;cursor:pointer;}"
+  "input[type='range']::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:#1fa3ec;cursor:pointer;border:none;}"
+  "label{color:#aaa;font-size:12px;}"
+  "label b{color:#eee;}"
+  ".home-status-error{display:none;color:#ff8a80;font-size:11px;text-align:center;margin:6px 0;}"
+  ".home-status-error.visible{display:block;}"
+  "@media(max-width:420px){.btn-grid{grid-template-columns:1fr;}}"
+  "</style>"
+  "<script>"
+  "function toggleRelay(r,btnElement){"
+  "var btn=btnElement;"
+  "if(btn.disabled)return;"
+  "btn.disabled=true;"
+  "var controller=new AbortController();"
+  "var timeout=setTimeout(function(){controller.abort();},5000);"
+  "fetch('/toggle?relay='+r+'&ajax=1',{cache:'no-store',signal:controller.signal})"
+  ".then(function(response){"
+  "if(!response.ok)throw new Error('HTTP '+response.status);"
+  "return response.json();"
+  "}).then(function(data){"
+  "if(!data.success||data.relay!==r||typeof data.state!=='number')throw new Error('Invalid relay response');"
+  "var on=data.state===1;"
+  "btn.classList.remove('btn-on','btn-off');"
+  "btn.classList.add(on?'btn-on':'btn-off');"
+  "var text=btn.textContent;"
+  "var parts=text.split(':');"
+  "if(parts.length>1){"
+  "parts[parts.length-1]=on?' EIN':' AUS';"
+  "var confirmed=parts.join(':');"
+  "if(btn.textContent!==confirmed)btn.textContent=confirmed;"
+  "}"
+  "setHomePollingError('');"
+  "}).catch(function(error){"
+  "console.error('Relay toggle error:',error);"
+  "setHomePollingError('Relais R'+(r+16)+' konnte nicht geschaltet werden.');"
+  "}).finally(function(){"
+  "clearTimeout(timeout);"
+  "btn.disabled=false;"
+  "updateHomeState();"
+  "});"
+  "}"
+  "var dimmerInteraction=false,dimmerGeneration=0,dimmerBusy=false,dimmerPending=false;"
+  "function createDimmerSender(path,labelId){"
+  "var timer=null,ready=false,latest=0,retries=0;"
+  "function send(){"
+  "if(dimmerBusy||!dimmerPending||!ready)return;"
+  "var value=latest;dimmerPending=false;ready=false;dimmerBusy=true;"
+  "var controller=new AbortController();"
+  "var timeout=setTimeout(function(){controller.abort();},5000);"
+  "fetch(path+'?brightness='+value+'&ajax=1',{cache:'no-store',signal:controller.signal})"
+  ".then(function(response){"
+  "if(!response.ok)throw new Error('HTTP '+response.status);"
+  "return response.json();"
+  "}).then(function(data){"
+  "if(!data.success||data.brightness!==value)throw new Error('Invalid dimmer response');"
+  "retries=0;"
+  "setHomePollingError('');"
+  "}).catch(function(error){"
+  "console.error('Dimmer update error:',error);"
+  "if(!dimmerPending&&retries<1){retries++;dimmerPending=true;ready=false;"
+  "timer=setTimeout(function(){ready=true;send();},1000);"
+  "}else if(!dimmerPending){setHomePollingError('AC-Dimmer konnte nicht gesetzt werden. Bitte erneut versuchen.');}"
+  "}).finally(function(){"
+  "clearTimeout(timeout);dimmerBusy=false;send();"
+  "});"
+  "}"
+  "return function(value,commit){"
+  "var label=document.getElementById(labelId);"
+  "if(label)label.textContent=value+'%';"
+  "latest=Number(value);dimmerPending=true;dimmerGeneration++;retries=0;"
+  "clearTimeout(timer);timer=null;"
+  "if(commit){ready=true;send();}"
+  "else{ready=false;timer=setTimeout(function(){ready=true;send();},250);}"
+  "};"
+  "}"
+  "var updateACDimmer=createDimmerSender('/kronleuchter','acBrightnessVal');"
+  "function homeElementVisible(el){"
+  "return el && el.getClientRects().length>0;"
+  "}"
+  "function setHomeText(id,text){"
+  "var el=document.getElementById(id);"
+  "if(homeElementVisible(el)&&el.textContent!==text)el.textContent=text;"
+  "}"
+  "function validHomeState(data){"
+  "var bit=function(v){return v===0||v===1;};"
+  "return data&&Array.isArray(data.relays)&&data.relays.length===8&&data.relays.every(bit)"
+  "&&Number.isFinite(data.acBrightness)&&data.acBrightness>=0&&data.acBrightness<=100"
+  "&&typeof data.acDimmerOn==='boolean';"
+  "}"
+  "function applyHomeState(data,updateDimmer){"
+  "for(var r=0;r<8;r++){"
+  "var btn=document.getElementById('relay-'+r);"
+  "if(!homeElementVisible(btn))continue;"
+  "var on=data.relays[r]===1;"
+  "var wanted=on?'btn-on':'btn-off',other=on?'btn-off':'btn-on';"
+  "if(btn.classList.contains(other))btn.classList.remove(other);"
+  "if(!btn.classList.contains(wanted))btn.classList.add(wanted);"
+  "var parts=btn.textContent.split(':');"
+  "if(parts.length>1){"
+  "parts[parts.length-1]=on?' EIN':' AUS';"
+  "var text=parts.join(':');"
+  "if(btn.textContent!==text)btn.textContent=text;"
+  "}"
+  "}"
+  "if(!updateDimmer)return;"
+  "var label=document.getElementById('acBrightnessVal');"
+  "if(homeElementVisible(label)){"
+  "var text=data.acBrightness+'%';"
+  "if(label.textContent!==text)label.textContent=text;"
+  "}"
+  "var slider=document.getElementById('acSlider');"
+  "if(homeElementVisible(slider)){"
+  "if(slider.value!==String(data.acBrightness))slider.value=String(data.acBrightness);"
+  "}"
+  "}"
+  "var homePollTimer=null,homePollInFlight=false,homePollDelay=1000,homePollErrorDelay=2000;"
+  "function homePollingVisible(){"
+  "return !document.hidden&&document.getElementById('relay-0')!==null;"
+  "}"
+  "function setHomePollingError(message){"
+  "var el=document.getElementById('home-status-error');"
+  "if(!el)return;"
+  "el.textContent=message;"
+  "el.classList.remove('visible');"
+  "if(message)el.classList.add('visible');"
+  "}"
+  "function scheduleHomeState(delay){"
+  "clearTimeout(homePollTimer);homePollTimer=null;"
+  "if(homePollingVisible())homePollTimer=setTimeout(updateHomeState,delay);"
+  "}"
+  "function updateHomeState(){"
+  "if(!homePollingVisible())return;"
+  "if(homePollInFlight)return;"
+  "clearTimeout(homePollTimer);homePollTimer=null;"
+  "homePollInFlight=true;"
+  "var controller=new AbortController(),success=false,generation=dimmerGeneration;"
+  "var dimmerPollValid=!dimmerInteraction&&!dimmerBusy&&!dimmerPending;"
+  "var timeout=setTimeout(function(){controller.abort();},5000);"
+  "fetch('/home_state',{cache:'no-store',signal:controller.signal})"
+  ".then(function(response){"
+  "if(!response.ok)throw new Error('HTTP '+response.status);"
+  "return response.json();"
+  "}).then(function(data){"
+  "if(!validHomeState(data))throw new Error('Invalid home state');"
+  "if(homePollingVisible())applyHomeState(data,dimmerPollValid&&generation===dimmerGeneration&&!dimmerInteraction&&!dimmerBusy&&!dimmerPending);"
+  "setHomePollingError('');"
+  "homePollDelay=1000;"
+  "homePollErrorDelay=2000;"
+  "success=true;"
+  "}).catch(function(error){"
+  "console.error('Home update error:',error);"
+  "setHomePollingError('Live-Status nicht erreichbar. Neuer Versuch in '+(homePollErrorDelay/1000)+' s.');"
+  "homePollDelay=homePollErrorDelay;"
+  "homePollErrorDelay=Math.min(homePollErrorDelay*2,8000);"
+  "}).finally(function(){"
+  "clearTimeout(timeout);"
+  "homePollInFlight=false;"
+  "scheduleHomeState(success?1000:homePollDelay);"
+  "});"
+  "}"
+  "document.addEventListener('visibilitychange',function(){"
+  "if(document.hidden){clearTimeout(homePollTimer);homePollTimer=null;}"
+  "else updateHomeState();"
+  "});"
+  "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',updateHomeState);"
+  "else updateHomeState();"
+  "</script>"
+  "</head><body>"
+  "<div class='container'>"
+  "<h2>🏠 WT32_EG Smart Home</h2>"
+  "<nav class='tabs' aria-label='Hauptnavigation'>";
+static const char HTML_HEADER_END[] PROGMEM = "</nav><div class='content'>";
+static const char HTML_FOOTER[] PROGMEM = "</div></div></body></html>";
+
+static String getHTMLNavigation(const String &activeTab) {
+  String html;
+  html.reserve(768);
+  html += "<a href='/home' class='tab" + String(activeTab == "home" ? " active" : "") + "'>🏠 Home</a>";
+  html += "<a href='/edit' class='tab" + String(activeTab == "edit" ? " active" : "") + "'>✏️ Edit</a>";
+  html += "<a href='/info' class='tab" + String(activeTab == "info" ? " active" : "") + "'>ℹ️ Info</a>";
+  html += "<a href='/time' class='tab" + String(activeTab == "time" ? " active" : "") + "'>⏰ Time</a>";
+  html += "<a href='/http' class='tab" + String(activeTab == "http" ? " active" : "") + "'>🌐 HTTP</a>";
+  html += "<a href='/sound' class='tab" + String(activeTab == "sound" ? " active" : "") + "'>🔊 Sound</a>";
+  html += "<a href='/update' class='tab" + String(activeTab == "update" ? " active" : "") + "'>🔁 Update</a>";
 #ifdef MQTT_ENABLED
-  html += "<a href='/mqtt' class='tab ";
-  html += (activeTab == "mqtt" ? "active" : "");
-  html += "'>📡 MQTT</a>";
+  html += "<a href='/mqtt' class='tab" + String(activeTab == "mqtt" ? " active" : "") + "'>📡 MQTT</a>";
 #endif
-  html += "</div>";
-  
-  html += "<div class='content'>";
+  return html;
+}
+
+String getHTMLHeader(String activeTab) {
+  String html;
+  html.reserve(sizeof(HTML_HEADER_START) + 768);
+  html.concat(HTML_HEADER_START, sizeof(HTML_HEADER_START) - 1);
+  html += getHTMLNavigation(activeTab);
+  html.concat(HTML_HEADER_END, sizeof(HTML_HEADER_END) - 1);
   return html;
 }
 
 String getHTMLFooter() {
-  String html = "</div>"; // content
-  html += "</div>"; // container
-  html += "</body></html>";
-  return html;
+  return FPSTR(HTML_FOOTER);
+}
+
+static void sendHTMLHeader(const String &activeTab) {
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send_P(200, PSTR("text/html; charset=UTF-8"), HTML_HEADER_START);
+  server.sendContent(getHTMLNavigation(activeTab));
+  server.sendContent_P(HTML_HEADER_END);
 }
 
 void handleRoot() {
@@ -970,22 +1151,28 @@ void handleRoot() {
 }
 
 void handleHome() {
-  String html = getHTMLHeader("home");
-  
+  sendHTMLHeader("home");
+  server.sendContent_P(PSTR(
+    "<div id='home-status-error' class='home-status-error' role='status' aria-live='polite'></div>"
+  ));
+
   // System Info Card
-  html += "<div class='card' style='background:#1a1a1a;border:1px solid #1fa3ec;margin-bottom:12px;'>";
-  html += "<table style='margin:0;'>";
-  html += "<tr><td><b>Device:</b></td><td>WT32_EG</td></tr>";
-  html += "<tr><td><b>IP:</b></td><td>" + ETH.localIP().toString() + "</td></tr>";
-  html += "<tr><td><b>MAC:</b></td><td>" + ETH.macAddress() + "</td></tr>";
-  html += "</table>";
-  html += "</div>";
-  
+  server.sendContent_P(PSTR(
+    "<div class='card' style='background:#1a1a1a;border:1px solid #1fa3ec;margin-bottom:12px;'>"
+    "<table style='margin:0;'>"
+  ));
+  server.sendContent("<tr><td><b>Device:</b></td><td>WT32_EG</td></tr>");
+  server.sendContent("<tr><td><b>IP:</b></td><td>" + ETH.localIP().toString() + "</td></tr>");
+  server.sendContent("<tr><td><b>MAC:</b></td><td>" + ETH.macAddress() + "</td></tr>");
+  server.sendContent_P(PSTR("</table></div>"));
+
   // Lampen & Relais - alle R16-R23 in 2-spaltigem Grid
-  html += "<h3>💡 Relais Steuerung (R16-R23)</h3>";
-  html += "<div class='card'>";
-  html += "<div class='btn-grid'>";
-  
+  server.sendContent_P(PSTR(
+    "<h3>💡 Relais Steuerung (R16-R23)</h3>"
+    "<div class='card'>"
+    "<div class='btn-grid'>"
+  ));
+
   // R16-R23 alle in einer Schleife
   for (int i = 0; i < 8; i++) {
     int relayNum = i + 16;
@@ -993,43 +1180,141 @@ void handleHome() {
     String relaisNumStr = "R" + String(relayNum);
     String icon = "🔌";
     String relaisStatus = relayState[i] ? ": EIN" : ": AUS";
-    
-    html += "<button id='relay-" + String(i) + "' onclick='toggleRelay(" + String(i) + ",this)' class='btn " + relaisClass + "'>";
-    html += icon + " " + String(relayNames[i]) + " (" + relaisNumStr + ")" + relaisStatus;
-    html += "</button>";
+
+    String relayBlock;
+    relayBlock.reserve(192);
+    relayBlock += "<button id='relay-" + String(i) + "' onclick='toggleRelay(" + String(i) + ",this)' class='btn " + relaisClass + "'>";
+    relayBlock += icon + " " + escapeHTML(relayNames[i]) + " (" + relaisNumStr + ")" + relaisStatus;
+    relayBlock += "</button>";
+    server.sendContent(relayBlock);
   }
-  
-  html += "</div>"; // btn-grid
-  html += "</div>"; // card
-  
+
+  server.sendContent_P(PSTR("</div></div>"));
+
   // AC Dimmer UI
-  html += "<h3>💡 " + acDimmerName + " (GPIO2 - YYAC-3S)</h3>";
-  html += "<div class='card'>";
-  int acPercent = (acDimmerBrightness * 100) / 255;
-  html += "<div style='margin:20px 0;'>";
-  html += "<label for='acSlider'>Helligkeit: <b id='acBrightnessVal'>" + String(acPercent) + "%</b></label><br>";
-  html += "<input type='range' id='acSlider' min='0' max='100' value='" + String(acPercent) + "' ";
-  html += "style='width:100%; max-width:300px;' oninput='updateACDimmer(this.value)'><br>";
-  html += "<span style='font-size:12px;'>0%</span>";
-  html += "<span style='float:right;font-size:12px;'>100%</span>";
-  html += "</div>";
-  html += "</div>";
-  
-  html += "<script>";
-  html += "function updateACDimmer(value) {";
-  html += "  document.getElementById('acBrightnessVal').textContent = value + '%';";
-  html += "  fetch('/kronleuchter?brightness=' + value);";
-  html += "}";
-  html += "</script>";
-  
-  html += getHTMLFooter();
-  server.send(200, "text/html; charset=UTF-8", html);
+  server.sendContent("<h3>💡 " + escapeHTML(acDimmerName) + " (GPIO2 - YYAC-3S)</h3>");
+  server.sendContent_P(PSTR("<div class='card'><div style='margin:20px 0;'>"));
+  int acPercent = (acDimmerBrightness * 100 + 127) / 255;
+  server.sendContent("<label for='acSlider'>Helligkeit: <b id='acBrightnessVal'>" + String(acPercent) + "%</b></label><br>");
+  server.sendContent("<input type='range' id='acSlider' min='0' max='100' value='" + String(acPercent) + "' ");
+  server.sendContent_P(PSTR(
+    "style='width:100%; max-width:300px;' onpointerdown='dimmerInteraction=true' oninput='updateACDimmer(this.value,false)' onchange='updateACDimmer(this.value,true)' onpointerup='dimmerInteraction=false;updateACDimmer(this.value,true)' onpointercancel='dimmerInteraction=false'><br>"
+    "<span style='font-size:12px;'>0%</span>"
+    "<span style='float:right;font-size:12px;'>100%</span>"
+    "</div></div>"
+  ));
+  server.sendContent_P(HTML_FOOTER);
+  server.sendContent("");
+}
+
+void handleHomeState() {
+  int acBrightness = (acDimmerBrightness * 100 + 127) / 255;
+  String json;
+  json.reserve(96);
+  json = "{\"relays\":[";
+  for (int i = 0; i < 8; i++) {
+    json += String(relayState[i] ? 1 : 0);
+    if (i < 7) json += ",";
+  }
+  json += "],\"acBrightness\":";
+  json += String(acBrightness);
+  json += ",\"acDimmerOn\":";
+  json += (acDimmerBrightness > 0) ? "true" : "false";
+  json += "}";
+
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", json);
+}
+
+void handleEdit() {
+  sendHTMLHeader("edit");
+  server.sendContent_P(PSTR(
+    "<h3>✏️ Geräte bearbeiten</h3>"
+    "<div class='card'>"
+    "<p>Relaisnamen sind 1–30 Zeichen lang. HA-Typ und Freigabe werden separat gespeichert.</p>"
+  ));
+
+  for (int i = 0; i < 8; i++) {
+    String row;
+    row.reserve(512);
+    row += "<div class='card' style='text-align:left;'>";
+    row += "<b>R" + String(i + 16) + "</b><br>";
+    row += "<label>Name: <input id='relay-name-" + String(i) + "' type='text' maxlength='30' value='" + escapeHTML(relayNames[i]) + "' style='width:100%;box-sizing:border-box;padding:6px;background:#1a1a1a;border:1px solid #333;color:#eee;'></label>";
+    row += "<label>HA-Typ: <select id='relay-type-" + String(i) + "' style='padding:6px;background:#1a1a1a;border:1px solid #333;color:#eee;'>";
+    row += "<option value='switch'" + String(relayHATypes[i] == "switch" ? " selected" : "") + ">Switch</option>";
+    row += "<option value='light'" + String(relayHATypes[i] == "light" ? " selected" : "") + ">Light</option>";
+    row += "</select></label>";
+    row += "<label><input id='relay-ha-" + String(i) + "' type='checkbox'" + String(relayHAEnabled[i] ? " checked" : "") + "> In Home Assistant anzeigen</label>";
+    row += "<div style='text-align:right;'><button type='button' class='btn btn-on' onclick='saveRelay(" + String(i) + ")'>Speichern</button></div>";
+    row += "</div>";
+    server.sendContent(row);
+  }
+
+  server.sendContent_P(PSTR(
+    "</div>"
+    "<h3>⚡ AC-Dimmer</h3>"
+    "<div class='card'>"
+  ));
+  server.sendContent("<label>Name: <input id='ac-name' type='text' maxlength='30' value='" + escapeHTML(acDimmerName) + "' style='width:100%;box-sizing:border-box;padding:6px;background:#1a1a1a;border:1px solid #333;color:#eee;'></label>");
+  server.sendContent("<label><input id='ac-ha' type='checkbox'" + String(acDimmerHAEnabled ? " checked" : "") + "> In Home Assistant anzeigen</label>");
+  server.sendContent_P(PSTR(
+    "<div style='text-align:right;'><button type='button' class='btn btn-on' onclick='saveACName()'>Speichern</button></div>"
+    "</div>"
+    "<h3>🏠 EG-Automatik</h3>"
+    "<div class='card info-box'>"
+    "<p class='info-title'>Standort, Solar-/Uhrzeit-Timer und Außenlampen bleiben auf der Zeit-Seite erreichbar.</p>"
+    "<a class='btn' href='/time'>Zur Zeit-/Außenlampen-Konfiguration</a>"
+    "</div>"
+  ));
+
+  server.sendContent_P(PSTR(
+    "<script>"
+    "function saveRelay(index){"
+    "var name=document.getElementById('relay-name-'+index).value.trim();"
+    "var type=document.getElementById('relay-type-'+index).value;"
+    "var enabled=document.getElementById('relay-ha-'+index).checked?'1':'0';"
+    "if(name.length<1||name.length>30){alert('Name muss 1-30 Zeichen lang sein');return;}"
+    "var xhr=new XMLHttpRequest();xhr.open('POST','/savename',true);"
+    "xhr.setRequestHeader('Content-Type','application/x-www-form-urlencoded');"
+    "xhr.onload=function(){if(xhr.status===200){alert('✅ Relais gespeichert');location.reload();}else{alert('❌ '+xhr.responseText);}};"
+    "xhr.send('relay='+index+'&name='+encodeURIComponent(name)+'&type='+encodeURIComponent(type)+'&enabled='+enabled);"
+    "}"
+    "function saveACName(){"
+    "var name=document.getElementById('ac-name').value.trim();"
+    "var enabled=document.getElementById('ac-ha').checked?'1':'0';"
+    "if(name.length<1||name.length>30){alert('Name muss 1-30 Zeichen lang sein');return;}"
+    "fetch('/savespecial?device=2&name='+encodeURIComponent(name)+'&enabled='+enabled)"
+    ".then(function(response){return response.json();})"
+    ".then(function(data){if(data.success){alert('✅ AC-Dimmer gespeichert');location.reload();}else{alert('❌ '+(data.error||'Fehler beim Speichern'));}})"
+    ".catch(function(error){alert('❌ '+error);});"
+    "}"
+    "</script>"
+  ));
+  server.sendContent_P(HTML_FOOTER);
+  server.sendContent("");
 }
 
 void handleToggle() {
-  if (server.hasArg("relay")) {
-    int relayIdx = server.arg("relay").toInt();
-    toggleRelay(relayIdx);
+  if (!server.hasArg("relay")) {
+    server.send(400, "text/plain", "Fehlender relay-Parameter");
+    return;
+  }
+  int relayIdx;
+  if (!parseRange(server.arg("relay"), 0, 7, relayIdx)) {
+    server.send(400, "text/plain", "Ungültiger relay-Index");
+    return;
+  }
+
+  toggleRelay(relayIdx);
+  if (server.hasArg("ajax") && server.arg("ajax") == "1") {
+    String json = "{\"success\":true,\"relay\":";
+    json += String(relayIdx);
+    json += ",\"state\":";
+    json += String(relayState[relayIdx] ? 1 : 0);
+    json += "}";
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(200, "application/json", json);
+    return;
   }
   server.send(200, "text/plain", "OK");
 }
@@ -1042,20 +1327,44 @@ void handleInfo() {
   html += "<div class='card'>";
   html += "<table>";
   html += "<tr><td><b>IP-Adresse:</b></td><td>" + ETH.localIP().toString() + "</td></tr>";
-  html += "<tr><td><b>MAC-Adresse:</b></td><td>" + ETH.macAddress() + "</td></tr>";
-  html += "<tr><td><b>Hostname:</b></td><td>" + String(HOSTNAME) + "</td></tr>";
+  html += "<tr><td><b>Ethernet-MAC:</b></td><td>" + ETH.macAddress() + "</td></tr>";
+  html += "<tr><td><b>Hostname:</b></td><td>" + escapeHTML(String(HOSTNAME)) + "</td></tr>";
   html += "<tr><td><b>Link Speed:</b></td><td>" + String(ETH.linkSpeed()) + " Mbps</td></tr>";
   html += "<tr><td><b>Full Duplex:</b></td><td>" + String(ETH.fullDuplex() ? "Ja" : "Nein") + "</td></tr>";
   html += "</table>";
   html += "</div>";
   
+#ifdef MQTT_ENABLED
+  // MQTT- und Home-Assistant-Status
+  html += "<h3>📡 MQTT / Home Assistant</h3>";
+  html += "<div class='card'>";
+  html += "<table>";
+  html += "<tr><td><b>MQTT aktiviert:</b></td><td>" + String(mqttConfig.enabled ? "Ja" : "Nein") + "</td></tr>";
+  html += "<tr><td><b>Verbindung:</b></td><td>" + String(mqttClient.connected() ? "Verbunden" : "Getrennt") + "</td></tr>";
+  html += "<tr><td><b>Broker:</b></td><td>" + escapeHTML(mqttConfig.server) + ":" + String(mqttConfig.port) + "</td></tr>";
+  html += "<tr><td><b>Discovery Prefix:</b></td><td>" + String(MQTT_DISCOVERY_PREFIX) + "</td></tr>";
+  html += "</table>";
+  html += "<p style='font-size:11px;color:#aaa;'>Ein nicht verbundener Client versucht laut Laufzeitplanung alle 5 Sekunden erneut. „Verbindung testen“ ist hier kein separater Hardware- oder Broker-Test.</p>";
+  html += "<a class='btn' href='/mqtt'>MQTT-Konfiguration öffnen</a>";
+  html += "</div>";
+#else
+  html += "<h3>📡 MQTT / Home Assistant</h3>";
+  html += "<div class='card info-box'>";
+  html += "<p class='info-title'>MQTT ist in diesem Firmware-Build nicht kompiliert (`MQTT_ENABLED` fehlt).</p>";
+  html += "</div>";
+#endif
+
   // System-Informationen
   html += "<h3>💾 System</h3>";
   html += "<div class='card'>";
   html += "<table>";
   html += "<tr><td><b>Chip Model:</b></td><td>" + String(ESP.getChipModel()) + "</td></tr>";
+  html += "<tr><td><b>Reset-Grund:</b></td><td>" + getResetReasonName() + "</td></tr>";
   html += "<tr><td><b>CPU Frequenz:</b></td><td>" + String(ESP.getCpuFreqMHz()) + " MHz</td></tr>";
   html += "<tr><td><b>Free Heap:</b></td><td>" + String(ESP.getFreeHeap()) + " Bytes</td></tr>";
+  html += "<tr><td><b>Heap beim Boot:</b></td><td>" + String(bootHeapFree) + " Bytes</td></tr>";
+  html += "<tr><td><b>Größter freier Heap-Block:</b></td><td>" + String(bootHeapLargest) + " Bytes</td></tr>";
+  html += "<tr><td><b>Minimaler freier Heap seit Boot:</b></td><td>" + String(ESP.getMinFreeHeap()) + " Bytes</td></tr>";
   html += "<tr><td><b>Flash Size:</b></td><td>" + String(ESP.getFlashChipSize() / 1024 / 1024) + " MB</td></tr>";
   html += "<tr><td><b>Sketch Size:</b></td><td>" + String(ESP.getSketchSize() / 1024) + " KB</td></tr>";
   html += "<tr><td><b>Free Sketch:</b></td><td>" + String(ESP.getFreeSketchSpace() / 1024) + " KB</td></tr>";
@@ -1084,85 +1393,96 @@ void handleInfo() {
     String color = relayState[i] ? "#47c266" : "#d43535";
     html += "<tr>";
     html += "<td><b>R" + String(i + 16) + "</b></td>";
-    html += "<td>" + relayNames[i] + "</td>";
+    html += "<td>" + escapeHTML(relayNames[i]) + "</td>";
     html += "<td style='color:" + color + ";font-weight:bold;'>" + status + "</td>";
     html += "</tr>";
   }
   html += "</table>";
   html += "</div>";
   
-  // AC Dimmer Konfiguration
-  html += "<h3>⚡ AC Dimmer Konfiguration</h3>";
+  // Gerätebearbeitung zentral auf dem Edit-Reiter
+  html += "<h3>✏️ Gerätebearbeitung</h3>";
   html += "<div class='card'>";
-  html += "<div style='margin:10px 0;padding:5px;'>";
-  html += "<div style='display:flex;align-items:center;gap:10px;margin-bottom:8px;'>";
-  html += "<label style='min-width:120px;font-weight:bold;color:#4caf50;'>💡 AC Dimmer:</label>";
-  html += "<input type='text' id='acDimmerNameInput' value='" + acDimmerName + "' ";
-  html += "style='flex:1;padding:6px;background:#1a1a1a;border:1px solid #333;color:#eee;border-radius:3px;font-size:12px;' ";
-  html += "maxlength='30'>";
+  html += "<p>Relaisnamen und AC-Dimmer-Konfiguration werden zentral auf dem Edit-Reiter gepflegt.</p>";
+  html += "<a class='btn' href='/edit'>Geräte bearbeiten</a>";
   html += "</div>";
-  html += "<div style='display:flex;align-items:center;gap:15px;margin-bottom:8px;'>";
-  html += "<div style='display:flex;align-items:center;gap:5px;'>";
-  String acChecked = acDimmerHAEnabled ? " checked" : "";
-  html += "<input type='checkbox' id='acDimmerHAEnabledInput'" + acChecked + " ";
-  html += "style='width:18px;height:18px;cursor:pointer;'>";
-  html += "<label for='acDimmerHAEnabledInput' style='font-size:11px;color:#aaa;cursor:pointer;'>In Home Assistant anzeigen</label>";
-  html += "</div>";
-  html += "</div>";
-  html += "<div style='text-align:right;'>";
-  html += "<button onclick='saveACDimmerConfig()' class='btn btn-on' style='min-width:100px;font-size:12px;padding:6px 15px;'>💾 Speichern</button>";
-  html += "</div>";
-  html += "</div>";
-  html += "</div>";
-  
-  html += "<script>";
-  html += "function saveACDimmerConfig() {";
-  html += "  var name = document.getElementById('acDimmerNameInput').value.trim();";
-  html += "  var enabled = document.getElementById('acDimmerHAEnabledInput').checked ? '1' : '0';";
-  html += "  if (name === '') {";
-  html += "    alert('Name darf nicht leer sein!');";
-  html += "    return;";
-  html += "  }";
-  html += "  fetch('/savespecial?device=2&name=' + encodeURIComponent(name) + '&enabled=' + enabled)";
-  html += "  .then(response => response.json())";
-  html += "  .then(data => {";
-  html += "    if (data.success) {";
-  html += "      alert('✅ Konfiguration gespeichert\\n\\nName: ' + name + '\\nHA: ' + (enabled === '1' ? 'Ja' : 'Nein'));";
-  html += "      location.reload();";
-  html += "    } else {";
-  html += "      alert('❌ Fehler beim Speichern: ' + (data.error || 'unbekannt'));";
-  html += "    }";
-  html += "  })";
-  html += "  .catch(error => alert('❌ Fehler: ' + error));";
-  html += "}";
-  html += "</script>";
   
   html += getHTMLFooter();
   server.send(200, "text/html; charset=UTF-8", html);
 }
 
 void handleSaveName() {
-  if (server.hasArg("relay") && server.hasArg("name")) {
-    int relayIdx = server.arg("relay").toInt();
-    String newName = server.arg("name");
-    
-    if (relayIdx >= 0 && relayIdx < 8 && newName.length() > 0) {
-      relayNames[relayIdx] = newName;
-      String key = "relay_" + String(relayIdx + 16);
-      preferences.putString(key.c_str(), newName);
-      server.send(200, "text/plain", "Gespeichert");
-      return;
-    }
+  if (!server.hasArg("relay") || !server.hasArg("name")) {
+    server.send(400, "application/json", "{\"success\":false,\"error\":\"Fehlende Parameter\"}");
+    return;
   }
-  server.send(400, "text/plain", "Fehler");
+  int relayIdx;
+  if (!parseRange(server.arg("relay"), 0, 7, relayIdx)) {
+    server.send(400, "application/json", "{\"success\":false,\"error\":\"Ungültiger Relais-Index\"}");
+    return;
+  }
+
+  String newName = server.arg("name");
+  if (!parseName(newName)) {
+    server.send(400, "application/json", "{\"success\":false,\"error\":\"Name muss 1-30 Bytes lang sein\"}");
+    return;
+  }
+  String newType = server.hasArg("type") ? server.arg("type") : relayHATypes[relayIdx];
+  if (newType != "switch" && newType != "light") {
+    server.send(400, "application/json", "{\"success\":false,\"error\":\"Ungültiger HA-Typ\"}");
+    return;
+  }
+  if (server.hasArg("enabled") && server.arg("enabled") != "0" && server.arg("enabled") != "1") {
+    server.send(400, "application/json", "{\"success\":false,\"error\":\"Ungültige HA-Freigabe\"}");
+    return;
+  }
+  bool newEnabled = server.hasArg("enabled") ? server.arg("enabled") == "1" : relayHAEnabled[relayIdx];
+
+#ifdef MQTT_ENABLED
+  String oldType = relayHATypes[relayIdx];
+  bool oldEnabled = relayHAEnabled[relayIdx];
+#endif
+  String relayKey = "relay_" + String(relayIdx + 16);
+  String typeKey = relayKey + "_hatype";
+  String enabledKey = relayKey + "_ha_en";
+  bool saved = true;
+  if (preferences.getString(relayKey.c_str(), "") != newName &&
+      preferences.putString(relayKey.c_str(), newName) == 0) saved = false;
+  if (saved && preferences.getString(typeKey.c_str(), "switch") != newType &&
+      preferences.putString(typeKey.c_str(), newType) == 0) saved = false;
+  if (saved && preferences.getBool(enabledKey.c_str(), true) != newEnabled &&
+      preferences.putBool(enabledKey.c_str(), newEnabled) == 0) saved = false;
+  relayNames[relayIdx] = preferences.getString(relayKey.c_str(), relayNames[relayIdx]);
+  relayHATypes[relayIdx] = preferences.getString(typeKey.c_str(), "switch");
+  relayHAEnabled[relayIdx] = preferences.getBool(enabledKey.c_str(), true);
+
+#ifdef MQTT_ENABLED
+  if (mqttConfig.enabled && mqttClient.connected()) {
+    if (oldEnabled != relayHAEnabled[relayIdx] || oldType != relayHATypes[relayIdx]) {
+      int relayNum = relayIdx + 16;
+      String relayDeviceId = "wt32eg_relay_" + String(relayNum);
+      String oldSwitch = String(MQTT_DISCOVERY_PREFIX) + "/switch/" + relayDeviceId + "/config";
+      String oldLight = String(MQTT_DISCOVERY_PREFIX) + "/light/" + relayDeviceId + "/config";
+      mqttClient.publish(oldSwitch.c_str(), "", true);
+      mqttClient.publish(oldLight.c_str(), "", true);
+    }
+    sendHomeAssistantDiscovery();
+  }
+#endif
+  if (!saved) {
+    Serial.println("Relais-Konfiguration konnte nicht vollständig gespeichert werden");
+    server.send(500, "application/json", "{\"success\":false,\"error\":\"Speichern fehlgeschlagen\"}");
+    return;
+  }
+  server.send(200, "application/json", "{\"success\":true}");
 }
 void handleTime() {
   String html = getHTMLHeader("time");
   
   html += "<h3>⏰ Zeitsteuerung (Solar-Timer)</h3>";
-  html += "<div class='card'>";
-  html += "<p style='color:#1fa3ec;'><b>ℹ️ Info:</b> Steuere Relais basierend auf Sonnenauf-/untergang mit Zeitversatz.</p>";
-  html += "<p style='font-size:0.9em;color:#aaa;'><b>Standort:</b> Berlin (52.52°N, 13.40°E) • <b>NTP:</b> " + String(ntpServer) + "</p>";
+  html += "<div class='card info-box'>";
+  html += "<p class='info-title'><b>ℹ️ Info:</b> Steuere Relais basierend auf Sonnenauf-/untergang mit Zeitversatz.</p>";
+  html += "<p style='font-size:0.9em;color:#aaa;'><b>Standort:</b> Berlin (52.52°N, 13.40°E) • <b>NTP:</b> " + escapeHTML(ntpServer) + "</p>";
   
   // Aktuelle Zeit anzeigen
   time_t now;
@@ -1229,7 +1549,7 @@ void handleTime() {
   html += "<td><b>Relais:</b></td>";
   html += "<td><select id='relay' name='relay' style='width:100%;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;'>";
   for (int i = 0; i < 8; i++) {
-    html += "<option value='" + String(i + 16) + "'>R" + String(i + 16) + " - " + relayNames[i] + "</option>";
+    html += "<option value='" + String(i + 16) + "'>R" + String(i + 16) + " - " + escapeHTML(relayNames[i]) + "</option>";
   }
   html += "</select></td>";
   html += "</tr>";
@@ -1266,7 +1586,7 @@ void handleTime() {
   html += "</tr>";
   html += "<tr>";
   html += "<td><b>NTP-Server:</b></td>";
-  html += "<td><input type='text' id='ntp' name='ntp' value='" + ntpServer + "' style='width:100%;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;'></td>";
+  html += "<td><input type='text' id='ntp' name='ntp' value='" + escapeHTML(ntpServer) + "' style='width:100%;padding:8px;background:#1d1e26;border:1px solid #4e5361;color:#fff;'></td>";
   html += "</tr>";
   html += "<tr><td colspan='2' style='padding:5px;font-size:0.85em;color:#888;'>z.B. pool.ntp.org, time.google.com, de.pool.ntp.org</td></tr>";
   html += "<tr>";
@@ -1387,7 +1707,7 @@ void handleTime() {
   html += "    var hh = document.getElementById('deltaHH').value;";
   html += "    var mm = document.getElementById('deltaMM').value;";
   html += "    var ss = document.getElementById('deltaSS').value;";
-  html += "    params += '&deltaSign=' + sign + '&deltaHH=' + hh + '&deltaMM=' + mm + '&deltaSS=' + ss;";
+  html += "    params += '&deltaSign=' + encodeURIComponent(sign) + '&deltaHH=' + hh + '&deltaMM=' + mm + '&deltaSS=' + ss;";
   html += "  }";
   html += "  var xhr = new XMLHttpRequest();";
   html += "  xhr.open('POST', '/savetime', true);";
@@ -1447,15 +1767,14 @@ void handleTime() {
 
 void handleSaveTime() {
   if (server.hasArg("event") && server.hasArg("relay") && server.hasArg("action")) {
-    uint8_t eventType = server.arg("event").toInt();
-    uint8_t relayNum = server.arg("relay").toInt();
-    bool action = server.arg("action").toInt() == 1;
-    
-    // Validierung Basis
-    if (eventType > 2 || relayNum < 16 || relayNum > 23) {
+    int eventType, relayNum, actionValue;
+    if (!parseRange(server.arg("event"), 0, 2, eventType) ||
+        !parseRange(server.arg("relay"), 16, 23, relayNum) ||
+        !parseRange(server.arg("action"), 0, 1, actionValue)) {
       server.send(400, "text/plain", "Ungültige Parameter");
       return;
     }
+    bool action = actionValue == 1;
     
     // Freien Slot finden
     int freeSlot = -1;
@@ -1471,12 +1790,11 @@ void handleSaveTime() {
       return;
     }
     
-    // Timer-Daten verarbeiten
-    solarTimers[freeSlot].eventType = eventType;
-    solarTimers[freeSlot].relayNum = relayNum;
-    solarTimers[freeSlot].action = action;
-    solarTimers[freeSlot].active = true;
-    solarTimers[freeSlot].triggered = false;
+    SolarTimer newTimer = {};
+    newTimer.eventType = eventType;
+    newTimer.relayNum = relayNum;
+    newTimer.action = action;
+    newTimer.active = true;
     
     String value;
     
@@ -1487,24 +1805,21 @@ void handleSaveTime() {
         return;
       }
       
-      uint8_t hh = server.arg("timeHH").toInt();
-      uint8_t mm = server.arg("timeMM").toInt();
-      uint8_t ss = server.arg("timeSS").toInt();
-      
-      if (hh > 23 || mm > 59 || ss > 59) {
+      int hh, mm, ss;
+      if (!parseRange(server.arg("timeHH"), 0, 23, hh) ||
+          !parseRange(server.arg("timeMM"), 0, 59, mm) ||
+          !parseRange(server.arg("timeSS"), 0, 59, ss)) {
         server.send(400, "text/plain", "Ungültige Uhrzeit");
         return;
       }
       
-      solarTimers[freeSlot].absoluteHour = hh;
-      solarTimers[freeSlot].absoluteMinute = mm;
-      solarTimers[freeSlot].absoluteSecond = ss;
+      newTimer.absoluteHour = hh;
+      newTimer.absoluteMinute = mm;
+      newTimer.absoluteSecond = ss;
       
       char timeStr[9];
-      sprintf(timeStr, "%02d:%02d:%02d", hh, mm, ss);
+      snprintf(timeStr, sizeof(timeStr), "%02d:%02d:%02d", hh, mm, ss);
       value = String(eventType) + "," + String(timeStr) + "," + String(relayNum) + "," + String(action ? 1 : 0);
-      
-      Serial.printf("✅ Timer gespeichert: Zeit %02d:%02d:%02d -> R%d %s\n", hh, mm, ss, relayNum, action ? "ON" : "OFF");
       
     } else {
       // Solar-Event mit Delta
@@ -1514,11 +1829,14 @@ void handleSaveTime() {
       }
       
       String sign = server.arg("deltaSign");
-      uint8_t hh = server.arg("deltaHH").toInt();
-      uint8_t mm = server.arg("deltaMM").toInt();
-      uint8_t ss = server.arg("deltaSS").toInt();
-      
-      if (hh > 2 || mm > 59 || ss > 59 || (hh == 2 && (mm > 59 || ss > 59))) {
+      if (sign != "+" && sign != "-" && sign != " ") {
+        server.send(400, "text/plain", "Ungültiges Vorzeichen");
+        return;
+      }
+      int hh, mm, ss;
+      if (!parseRange(server.arg("deltaHH"), 0, 2, hh) ||
+          !parseRange(server.arg("deltaMM"), 0, 59, mm) ||
+          !parseRange(server.arg("deltaSS"), 0, 59, ss)) {
         server.send(400, "text/plain", "Ungültiger Zeitversatz (max ±02:59:59)");
         return;
       }
@@ -1533,17 +1851,22 @@ void handleSaveTime() {
         return;
       }
       
-      solarTimers[freeSlot].deltaSeconds = deltaSeconds;
+      newTimer.deltaSeconds = deltaSeconds;
       
       value = String(eventType) + "," + String(deltaSeconds) + "," + String(relayNum) + "," + String(action ? 1 : 0);
       
-      String eventName = (eventType == 0) ? "Sonnenaufgang" : "Sonnenuntergang";
-      Serial.printf("✅ Timer gespeichert: %s %+d sec -> R%d %s\n", eventName.c_str(), deltaSeconds, relayNum, action ? "ON" : "OFF");
     }
     
     // In Preferences speichern
     String key = "solar_" + String(freeSlot);
-    preferences.putString(key.c_str(), value);
+    if (preferences.getString(key.c_str(), "") != value &&
+        preferences.putString(key.c_str(), value) == 0) {
+      Serial.println("Timer konnte nicht gespeichert werden");
+      server.send(500, "text/plain", "Timer konnte nicht gespeichert werden");
+      return;
+    }
+    solarTimers[freeSlot] = newTimer;
+    Serial.printf("✅ Timer gespeichert: Slot %d -> R%d %s\n", freeSlot, relayNum, action ? "ON" : "OFF");
     
     server.send(200, "text/plain", "Gespeichert");
   } else {
@@ -1553,12 +1876,12 @@ void handleSaveTime() {
 
 void handleSaveLocation() {
   if (server.hasArg("lat") && server.hasArg("lon") && server.hasArg("ntp")) {
-    double lat = server.arg("lat").toDouble();
-    double lon = server.arg("lon").toDouble();
+    double lat, lon;
     String ntp = server.arg("ntp");
-    
-    // Validierung
-    if (lat < -90 || lat > 90 || lon < -180 || lon > 180 || ntp.length() == 0) {
+    if (!parseStrictDouble(server.arg("lat"), lat) ||
+        !parseStrictDouble(server.arg("lon"), lon) ||
+        lat < -90 || lat > 90 || lon < -180 || lon > 180 ||
+        ntp.length() == 0 || ntp.length() > 64) {
       server.send(400, "text/plain", "Ungültige Parameter");
       return;
     }
@@ -1568,9 +1891,9 @@ void handleSaveLocation() {
     locationLongitude = lon;
     ntpServer = ntp;
     
-    preferences.putDouble("location_lat", lat);
-    preferences.putDouble("location_lon", lon);
-    preferences.putString("ntp_server", ntp.c_str());
+    if (preferences.getDouble("location_lat", 52.52) != lat) preferences.putDouble("location_lat", lat);
+    if (preferences.getDouble("location_lon", 13.40) != lon) preferences.putDouble("location_lon", lon);
+    if (preferences.getString("ntp_server", "pool.ntp.org") != ntp) preferences.putString("ntp_server", ntp);
     
     // Sonnenzeiten neu berechnen
     todaySunTimes.valid = false;
@@ -1586,10 +1909,9 @@ void handleSaveLocation() {
 
 void handleDeleteTime() {
   if (server.hasArg("id")) {
-    int id = server.arg("id").toInt();
-    
-    // Validierung
-    if (id < 0 || id >= MAX_SOLAR_TIMERS || !solarTimers[id].active) {
+    int id;
+    if (!parseRange(server.arg("id"), 0, MAX_SOLAR_TIMERS - 1, id) ||
+        !solarTimers[id].active) {
       server.send(400, "text/plain", "Ungültige ID");
       return;
     }
@@ -1614,8 +1936,8 @@ void handleHTTP() {
   String html = getHTMLHeader("http");
   
   html += "<h3>🌐 HTTP Trigger</h3>";
-  html += "<div class='card'>";
-  html += "<p style='color:#1fa3ec;'><b>ℹ️ Info:</b> Erstelle Endpunkte um Relais oder Sounds per HTTP-Aufruf zu schalten.</p>";
+  html += "<div class='card info-box'>";
+  html += "<p class='info-title'><b>ℹ️ Info:</b> Erstelle Endpunkte um Relais oder Sounds per HTTP-Aufruf zu schalten.</p>";
   html += "</div>";
   
   // ==================== RELAIS TRIGGER ====================
@@ -1661,10 +1983,11 @@ void handleHTTP() {
     if (httpTriggers[i].active) {
       hasActive = true;
       html += "<tr>";
-      html += "<td><code>/trigger/" + httpTriggers[i].endpoint + "</code></td>";
+      String endpointHTML = escapeHTML(httpTriggers[i].endpoint);
+      html += "<td><code>/trigger/" + endpointHTML + "</code></td>";
       html += "<td><b>R" + String(httpTriggers[i].relayNum) + "</b></td>";
       html += "<td>" + String(httpTriggers[i].duration) + " ms</td>";
-      html += "<td><a href='/trigger/" + httpTriggers[i].endpoint + "' target='_blank' style='color:#1fa3ec;'>Testen</a></td>";
+      html += "<td><a href='/trigger/" + endpointHTML + "' target='_blank' style='color:#1fa3ec;'>Testen</a></td>";
       html += "<td><button onclick='deleteTrigger(" + String(i) + ")' class='btn btn-off' style='padding:5px 15px;font-size:0.85em;'>🗑️ Löschen</button></td>";
       html += "</tr>";
     }
@@ -1717,9 +2040,10 @@ void handleHTTP() {
       char soundNum[5];
       sprintf(soundNum, "%04d", soundTriggers[i].soundNum);
       html += "<tr>";
-      html += "<td><code>/triggersound/" + soundTriggers[i].endpoint + "</code></td>";
+      String endpointHTML = escapeHTML(soundTriggers[i].endpoint);
+      html += "<td><code>/triggersound/" + endpointHTML + "</code></td>";
       html += "<td><b>" + String(soundNum) + "</b></td>";
-      html += "<td><a href='/triggersound/" + soundTriggers[i].endpoint + "' target='_blank' style='color:#1fa3ec;'>Testen</a></td>";
+      html += "<td><a href='/triggersound/" + endpointHTML + "' target='_blank' style='color:#1fa3ec;'>Testen</a></td>";
       html += "<td><button onclick='deleteSoundTrigger(" + String(i) + ")' class='btn btn-off' style='padding:5px 15px;font-size:0.85em;'>🗑️ Löschen</button></td>";
       html += "</tr>";
     }
@@ -1816,8 +2140,8 @@ void handleSound() {
   String html = getHTMLHeader("sound");
   
   html += "<h3>🔊 Sound Player (DY-HV8F)</h3>";
-  html += "<div class='card'>";
-  html += "<p style='color:#1fa3ec;'><b>ℹ️ Info:</b> DY-HV8F Modul an GPIO14 (RX) und GPIO15 (TX) angeschlossen.</p>";
+  html += "<div class='card info-box'>";
+  html += "<p class='info-title'><b>ℹ️ Info:</b> DY-HV8F Modul an GPIO14 (RX) und GPIO15 (TX) angeschlossen.</p>";
   html += "<p style='font-size:0.9em;color:#aaa;'>28 Star Wars & Sound Effects Tracks verfügbar.</p>";
   html += "</div>";
   
@@ -1904,8 +2228,8 @@ void handleSound() {
 
 void handlePlaySound() {
   if (server.hasArg("track")) {
-    int track = server.arg("track").toInt();
-    if (track >= 1 && track <= 28) {
+    int track;
+    if (parseRange(server.arg("track"), 1, 28, track)) {
       playTrackByIndex(track);
       Serial.println("🎵 Spiele Track: " + String(track));
       server.send(200, "text/plain", "OK");
@@ -1957,11 +2281,13 @@ void handleRestart() {
 void handleSaveHTTP() {
   if (server.hasArg("endpoint") && server.hasArg("relay") && server.hasArg("duration")) {
     String endpoint = server.arg("endpoint");
-    int relayNum = server.arg("relay").toInt();
-    unsigned long duration = server.arg("duration").toInt();
+    int relayNum, durationValue;
+    bool relayValid = parseRange(server.arg("relay"), 16, 23, relayNum);
+    bool durationValid = parseRange(server.arg("duration"), 100, 600000, durationValue);
+    unsigned long duration = durationValid ? static_cast<unsigned long>(durationValue) : 0;
     
     // Validierung
-    if (endpoint.length() == 0 || relayNum < 16 || relayNum > 23 || duration < 100) {
+    if (endpoint.length() == 0 || endpoint.length() > 64 || !relayValid || !durationValid) {
       server.send(400, "text/plain", "Ungültige Parameter");
       return;
     }
@@ -2014,10 +2340,9 @@ void handleSaveHTTP() {
 
 void handleDeleteHTTP() {
   if (server.hasArg("id")) {
-    int id = server.arg("id").toInt();
-    
-    // Validierung
-    if (id < 0 || id >= MAX_HTTP_TRIGGERS || !httpTriggers[id].active) {
+    int id;
+    if (!parseRange(server.arg("id"), 0, MAX_HTTP_TRIGGERS - 1, id) ||
+        !httpTriggers[id].active) {
       server.send(400, "text/plain", "Ungültige ID");
       return;
     }
@@ -2044,10 +2369,11 @@ void handleDeleteHTTP() {
 void handleSaveHTTPSound() {
   if (server.hasArg("endpoint") && server.hasArg("sound")) {
     String endpoint = server.arg("endpoint");
-    int soundNum = server.arg("sound").toInt();
+    int soundNum;
+    bool soundValid = parseRange(server.arg("sound"), 1, 28, soundNum);
     
     // Validierung
-    if (endpoint.length() == 0 || soundNum < 1 || soundNum > 28) {
+    if (endpoint.length() == 0 || endpoint.length() > 64 || !soundValid) {
       server.send(400, "text/plain", "Ungültige Parameter");
       return;
     }
@@ -2099,10 +2425,9 @@ void handleSaveHTTPSound() {
 
 void handleDeleteHTTPSound() {
   if (server.hasArg("id")) {
-    int id = server.arg("id").toInt();
-    
-    // Validierung
-    if (id < 0 || id >= MAX_SOUND_TRIGGERS || !soundTriggers[id].active) {
+    int id;
+    if (!parseRange(server.arg("id"), 0, MAX_SOUND_TRIGGERS - 1, id) ||
+        !soundTriggers[id].active) {
       server.send(400, "text/plain", "Ungültige ID");
       return;
     }
@@ -2202,21 +2527,25 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   
   // Relais Commands: wt32eg/relay/X/set
   if (topicStr.startsWith(String(MQTT_BASE_TOPIC) + "/relay/") && topicStr.endsWith("/set")) {
-    int relayIdx = topicStr.substring(String(MQTT_BASE_TOPIC).length() + 7, topicStr.indexOf("/set")).toInt();
-    if (relayIdx >= 16 && relayIdx <= 23) {
-      bool state = (payloadStr == "ON");
-      setRelay(relayIdx - 16, state);  // R16-R23 → Index 0-7
+    int relayNum;
+    String relayText = topicStr.substring(String(MQTT_BASE_TOPIC).length() + 7, topicStr.indexOf("/set"));
+    if (parseRange(relayText, 16, 23, relayNum)) {
+      if (payloadStr == "ON" || payloadStr == "OFF") {
+        setRelay(relayNum - 16, payloadStr == "ON");
+      }
     }
   }
   
   // AC Dimmer Commands: WT32_EG/ac_dimmer/set
   if (topicStr == String(MQTT_BASE_TOPIC) + "/ac_dimmer/set") {
-    payloadStr.toUpperCase();
-    if (payloadStr == "ON") {
+    String command = payloadStr;
+    command.trim();
+    command.toUpperCase();
+    if (command == "ON") {
       if (acDimmerBrightness == 0) acDimmerBrightness = 255;
       setACDimmerBrightness(acDimmerBrightness);
       publishACDimmerState();
-    } else if (payloadStr == "OFF") {
+    } else if (command == "OFF") {
       setACDimmerBrightness(0);
       publishACDimmerState();
     }
@@ -2225,11 +2554,12 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   
   // AC Dimmer Brightness Commands: WT32_EG/ac_dimmer/brightness/set
   if (topicStr == String(MQTT_BASE_TOPIC) + "/ac_dimmer/brightness/set") {
-    int brightnessPercent = payloadStr.toInt();
-    brightnessPercent = constrain(brightnessPercent, 0, 100);
-    acDimmerBrightness = map(brightnessPercent, 0, 100, 0, 255);
-    setACDimmerBrightness(acDimmerBrightness);
-    publishACDimmerState();
+    int brightnessPercent;
+    if (parseRange(payloadStr, 0, 100, brightnessPercent)) {
+      acDimmerBrightness = map(brightnessPercent, 0, 100, 0, 255);
+      setACDimmerBrightness(acDimmerBrightness);
+      publishACDimmerState();
+    }
     return;
   }
 }
@@ -2290,7 +2620,6 @@ void publishAllStates() {
   
   for (int i = 0; i < 8; i++) {
     publishRelayState(i);
-    delay(20);
   }
   publishACDimmerState();
 }
@@ -2302,7 +2631,7 @@ void publishACDimmerState() {
   String brightnessTopic = String(MQTT_BASE_TOPIC) + "/ac_dimmer/brightness";
   
   String statePayload = (acDimmerBrightness > 0) ? "ON" : "OFF";
-  int brightnessPercent = map(acDimmerBrightness, 0, 255, 0, 100);
+  int brightnessPercent = (acDimmerBrightness * 100 + 127) / 255;
   
   mqttClient.publish(stateTopic.c_str(), statePayload.c_str(), true);
   mqttClient.publish(brightnessTopic.c_str(), String(brightnessPercent).c_str(), true);
@@ -2323,17 +2652,19 @@ void sendHomeAssistantDiscovery() {
   
   // Relais Discovery (R16-R23)
   for (int i = 0; i < 8; i++) {
+    if (!relayHAEnabled[i]) continue;
     int relayNum = i + 16;
     String relayDeviceId = "wt32eg_relay_" + String(relayNum);
     String relayName = relayNames[i] + " (R" + String(relayNum) + ")";
     String relayObjectId = "relay_" + String(relayNum);
-    
-    String discoveryTopic = String(MQTT_DISCOVERY_PREFIX) + "/switch/" + relayDeviceId + "/config";
+
+    String component = relayHATypes[i] == "light" ? "light" : "switch";
+    String discoveryTopic = String(MQTT_DISCOVERY_PREFIX) + "/" + component + "/" + relayDeviceId + "/config";
     String stateTopic = String(MQTT_BASE_TOPIC) + "/relay/" + String(relayNum) + "/state";
     String commandTopic = String(MQTT_BASE_TOPIC) + "/relay/" + String(relayNum) + "/set";
     
     String payload = "{";
-    payload += "\"name\":\"" + relayName + "\",";
+    payload += "\"name\":\"" + escapeJSONString(relayName) + "\",";
     payload += "\"unique_id\":\"" + relayDeviceId + "\",";
     payload += "\"object_id\":\"" + relayObjectId + "\",";
     payload += "\"state_topic\":\"" + stateTopic + "\",";
@@ -2345,11 +2676,21 @@ void sendHomeAssistantDiscovery() {
     payload += "\"optimistic\":false,";
     payload += deviceInfo + "}";
     
-    mqttClient.publish(discoveryTopic.c_str(), payload.c_str(), true);
-    Serial.println("  ✅ R" + String(relayNum) + ": " + relayNames[i]);
-    delay(50);
+    if (mqttClient.publish(discoveryTopic.c_str(), payload.c_str(), true)) {
+      Serial.println("  ✅ R" + String(relayNum) + ": " + relayNames[i]);
+    } else {
+      Serial.println("  ❌ Discovery für R" + String(relayNum) + " konnte nicht veröffentlicht werden");
+    }
   }
   
+  String acDeviceIdRemove = "wt32eg_ac_dimmer";
+  if (!acDimmerHAEnabled) {
+    String acDiscoveryTopic = String(MQTT_DISCOVERY_PREFIX) + "/light/" + acDeviceIdRemove + "/config";
+    if (!mqttClient.publish(acDiscoveryTopic.c_str(), "", true)) {
+      Serial.println("  ❌ AC-Dimmer-Discovery konnte nicht gelöscht werden");
+    }
+  }
+
   // AC Dimmer Discovery (Light mit Brightness)
   if (acDimmerHAEnabled) {
     String acDeviceId = "wt32eg_ac_dimmer";
@@ -2361,7 +2702,7 @@ void sendHomeAssistantDiscovery() {
     String acBrightnessCommandTopic = String(MQTT_BASE_TOPIC) + "/ac_dimmer/brightness/set";
     
     String acPayload = "{";
-    acPayload += "\"name\":\"" + acDimmerName + "\",";
+    acPayload += "\"name\":\"" + escapeJSONString(acDimmerName) + "\",";
     acPayload += "\"unique_id\":\"" + acDeviceId + "\",";
     acPayload += "\"object_id\":\"" + acObjectId + "\",";
     acPayload += "\"state_topic\":\"" + acStateTopic + "\",";
@@ -2376,9 +2717,11 @@ void sendHomeAssistantDiscovery() {
     acPayload += deviceInfo;
     acPayload += "}";
     
-    mqttClient.publish(acDiscoveryTopic.c_str(), acPayload.c_str(), true);
-    Serial.println("  ✅ AC Dimmer: " + acDimmerName + " (Light mit Brightness)");
-    delay(50);
+    if (mqttClient.publish(acDiscoveryTopic.c_str(), acPayload.c_str(), true)) {
+      Serial.println("  ✅ AC Dimmer: " + acDimmerName + " (Light mit Brightness)");
+    } else {
+      Serial.println("  ❌ AC-Dimmer-Discovery konnte nicht veröffentlicht werden");
+    }
   }
   
   Serial.println("📡 Discovery abgeschlossen!");
@@ -2397,7 +2740,7 @@ void handleMQTT() {
   
   html += "<div style='margin:15px 0;'>";
   html += "<label><b>MQTT Broker IP:</b></label><br>";
-  html += "<input type='text' name='server' value='" + mqttConfig.server + "' style='width:100%;padding:5px;background:#1a1a1a;border:1px solid #333;color:#eee;border-radius:3px;'>";
+  html += "<input type='text' name='server' value='" + escapeHTML(mqttConfig.server) + "' style='width:100%;padding:5px;background:#1a1a1a;border:1px solid #333;color:#eee;border-radius:3px;'>";
   html += "</div>";
   
   html += "<div style='margin:15px 0;'>";
@@ -2407,12 +2750,12 @@ void handleMQTT() {
   
   html += "<div style='margin:15px 0;'>";
   html += "<label><b>Benutzername:</b></label><br>";
-  html += "<input type='text' name='user' value='" + mqttConfig.user + "' style='width:100%;padding:5px;background:#1a1a1a;border:1px solid #333;color:#eee;border-radius:3px;'>";
+  html += "<input type='text' name='user' value='" + escapeHTML(mqttConfig.user) + "' style='width:100%;padding:5px;background:#1a1a1a;border:1px solid #333;color:#eee;border-radius:3px;'>";
   html += "</div>";
   
   html += "<div style='margin:15px 0;'>";
   html += "<label><b>Passwort:</b></label><br>";
-  html += "<input type='password' name='password' value='" + mqttConfig.password + "' style='width:100%;padding:5px;background:#1a1a1a;border:1px solid #333;color:#eee;border-radius:3px;'>";
+  html += "<input type='password' name='password' value='" + escapeHTML(mqttConfig.password) + "' style='width:100%;padding:5px;background:#1a1a1a;border:1px solid #333;color:#eee;border-radius:3px;'>";
   html += "</div>";
   
   html += "<div style='margin:20px 0;text-align:center;'>";
@@ -2427,17 +2770,32 @@ void handleMQTT() {
 }
 
 void handleSaveMQTT() {
+  int mqttPort;
+  if (!server.hasArg("server") || !server.hasArg("port") ||
+      !parseRange(server.arg("port"), 1, 65535, mqttPort)) {
+    server.send(400, "text/plain", "Ungültiger MQTT-Port");
+    return;
+  }
+  String mqttServer = server.arg("server");
+  String mqttUser = server.hasArg("user") ? server.arg("user") : "";
+  String mqttPassword = server.hasArg("password") ? server.arg("password") : "";
+  if (mqttServer.length() == 0 || mqttServer.length() > 128 ||
+      mqttUser.length() > 64 || mqttPassword.length() > 128) {
+    server.send(400, "text/plain", "Ungültige MQTT-Felder");
+    return;
+  }
+
   mqttConfig.enabled = server.hasArg("enabled");
-  mqttConfig.server = server.arg("server");
-  mqttConfig.port = server.arg("port").toInt();
-  mqttConfig.user = server.arg("user");
-  mqttConfig.password = server.arg("password");
-  
-  preferences.putBool("mqtt_enabled", mqttConfig.enabled);
-  preferences.putString("mqtt_server", mqttConfig.server);
-  preferences.putInt("mqtt_port", mqttConfig.port);
-  preferences.putString("mqtt_user", mqttConfig.user);
-  preferences.putString("mqtt_pass", mqttConfig.password);
+  mqttConfig.server = mqttServer;
+  mqttConfig.port = mqttPort;
+  mqttConfig.user = mqttUser;
+  mqttConfig.password = mqttPassword;
+
+  if (preferences.getBool("mqtt_enabled", false) != mqttConfig.enabled) preferences.putBool("mqtt_enabled", mqttConfig.enabled);
+  if (preferences.getString("mqtt_server", MQTT_SERVER) != mqttServer) preferences.putString("mqtt_server", mqttServer);
+  if (preferences.getInt("mqtt_port", MQTT_PORT) != mqttPort) preferences.putInt("mqtt_port", mqttPort);
+  if (preferences.getString("mqtt_user", MQTT_USER) != mqttUser) preferences.putString("mqtt_user", mqttUser);
+  if (preferences.getString("mqtt_pass", MQTT_PASSWORD) != mqttPassword) preferences.putString("mqtt_pass", mqttPassword);
   
   String html = getHTMLHeader("mqtt");
   html += "<h3>✅ Einstellungen gespeichert!</h3>";
@@ -2469,15 +2827,31 @@ void setACDimmerBrightness(uint8_t brightness) {
 }
 
 void handleACDimmer() {
-  if (server.hasArg("brightness")) {
-    int brightness = server.arg("brightness").toInt();
-    if (brightness >= 0 && brightness <= 100) {
-      uint8_t pwmValue = (brightness * 255) / 100;
-      setACDimmerBrightness(pwmValue);
+  if (!server.hasArg("brightness")) {
+    server.send(400, "text/plain", "Fehlender brightness-Parameter");
+    return;
+  }
+  int brightness;
+  if (!parseRange(server.arg("brightness"), 0, 100, brightness)) {
+    server.send(400, "text/plain", "Helligkeit ausserhalb 0-100%");
+    return;
+  }
+
+  uint8_t pwmValue = (brightness * 255) / 100;
+  setACDimmerBrightness(pwmValue);
 #ifdef MQTT_ENABLED
-      publishACDimmerState();
+  publishACDimmerState();
 #endif
-    }
+
+  if (server.hasArg("ajax") && server.arg("ajax") == "1") {
+    String json = "{\"success\":true,\"brightness\":";
+    json += String(brightness);
+    json += ",\"pwm\":";
+    json += String(pwmValue);
+    json += "}";
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(200, "application/json", json);
+    return;
   }
   server.sendHeader("Location", "/");
   server.send(303);
@@ -2575,23 +2949,24 @@ void updateAussenlampe() {
 void handleSaveAussen() {
   // Expect POST form data: enabled (0/1), min, max, daem
   bool enabled = server.hasArg("enabled") && server.arg("enabled") == "1";
-  int minv = server.hasArg("min") ? server.arg("min").toInt() : aussenMinPercent;
-  int maxv = server.hasArg("max") ? server.arg("max").toInt() : aussenMaxPercent;
-  int daem = server.hasArg("daem") ? server.arg("daem").toInt() : aussenDaemmerungMinutes;
-
-  if (minv < 0) minv = 0; if (minv > 100) minv = 100;
-  if (maxv < 0) maxv = 0; if (maxv > 100) maxv = 100;
-  if (daem < 1) daem = 1; if (daem > 1440) daem = 1440;
+  int minv = aussenMinPercent, maxv = aussenMaxPercent, daem = aussenDaemmerungMinutes;
+  if ((server.hasArg("min") && !parseRange(server.arg("min"), 0, 100, minv)) ||
+      (server.hasArg("max") && !parseRange(server.arg("max"), 0, 100, maxv)) ||
+      (server.hasArg("daem") && !parseRange(server.arg("daem"), 1, 180, daem)) ||
+      minv > maxv) {
+    server.send(400, "application/json", "{\"success\":false,\"error\":\"Ungültige Aussenlampen-Parameter\"}");
+    return;
+  }
 
   aussenAutoEnabled = enabled;
   aussenMinPercent = minv;
   aussenMaxPercent = maxv;
   aussenDaemmerungMinutes = daem;
 
-  preferences.putBool("ac_auto", aussenAutoEnabled);
-  preferences.putInt("ac_min", aussenMinPercent);
-  preferences.putInt("ac_max", aussenMaxPercent);
-  preferences.putInt("ac_daem", aussenDaemmerungMinutes);
+  if (preferences.getBool("ac_auto", false) != enabled) preferences.putBool("ac_auto", enabled);
+  if (preferences.getInt("ac_min", 20) != minv) preferences.putInt("ac_min", minv);
+  if (preferences.getInt("ac_max", 100) != maxv) preferences.putInt("ac_max", maxv);
+  if (preferences.getInt("ac_daem", 30) != daem) preferences.putInt("ac_daem", daem);
 
   // Apply immediately
   updateAussenlampe();
@@ -2604,8 +2979,12 @@ void handleSaveSpecial() {
     server.send(400, "application/json", "{\"success\":false,\"error\":\"Missing parameters\"}");
     return;
   }
-  
-  int deviceIndex = server.arg("device").toInt();
+
+  int deviceIndex;
+  if (!parseRange(server.arg("device"), 2, 2, deviceIndex)) {
+    server.send(400, "application/json", "{\"success\":false,\"error\":\"Invalid device index\"}");
+    return;
+  }
   String newName = server.arg("name");
   bool newEnabled = server.hasArg("enabled") && server.arg("enabled") == "1";
   
@@ -2620,8 +2999,8 @@ void handleSaveSpecial() {
   }
   
   // Storing config in the global WT32_EG namespace
-  preferences.putString("ac_name", newName);
-  preferences.putBool("ac_en", newEnabled);
+  if (preferences.getString("ac_name", "Aussenlampe Strasse") != newName) preferences.putString("ac_name", newName);
+  if (preferences.getBool("ac_en", true) != newEnabled) preferences.putBool("ac_en", newEnabled);
   acDimmerName = newName;
   acDimmerHAEnabled = newEnabled;
   

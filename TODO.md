@@ -1,71 +1,25 @@
+# WT32_EG - offene Aufgaben
 
-# WT32_EG - offene Punkte zur Übernahme aus WT32_KG
+## Stand und Umfang
 
-Stand: 22.11.2026. Grundlage ist der aktuelle Code beider Repos, nicht nur deren README. Diese Liste beschreibt die noch nötigen Arbeiten; es wurde noch keine Firmwarefunktion übernommen.
+- P1-P3 sind umgesetzt; Hosttests und die Builds `wt32-eth01`, `wt32-eth01-mqtt` und `wt32-eth01-ota` liefen erfolgreich. Die Abnahme auf echter Hardware steht noch aus.
+- EG-Funktionen und Identität erhalten: PCA9535 `0x24`, Relais R16-R23 (interne Indizes 0-7), AC-Dimmer, Sound, Trigger, Timer, Außenlampen-Automatik, NTP und MQTT.
+- P4 ist ausgeschlossen: kein ESP-NOW, Cover, MCP23017, zusätzlicher LED-Dimmer, DS18B20 oder MPR121 im Rahmen dieser Übernahme.
+- Die OTA-Umgebung baut mit `MQTT_ENABLED`; die MQTT-Verbindung bleibt separat konfigurierbar.
 
-Quellen: [EG-Firmware](src/main.cpp), [EG-Netzwerk](src/network.cpp), [KG-Firmware](../WT32_KG/src/main.cpp), [KG-Web-UI und API-Vertrag](../WT32_KG/WEB_UI.md) sowie [offene KG-Aufgaben](../WT32_KG/TODO.md).
+## Vor dem ersten Upload
 
-## Ausgangslage und Ziel
+- [ ] **P0.4 Sicherung und Identität:** Aktuelle Firmware und NVS-Konfiguration sichern; Rücksicherung vorbereiten. Namespace `WT32_EG`, bestehende Relais-, AC-/Außenlampen-, Standort-, Timer-, Trigger- und MQTT-Einstellungen sowie Hostname, IP, MQTT-Topics und HA-Unique-IDs erhalten.
+- [ ] **P0.2 Relaiszuordnung prüfen und dokumentieren:** Interne Indizes 0-7, R16-R23 und Adresse `0x24` in Web-UI, HTTP-Triggern, Timern und MQTT konsistent halten.
+- [ ] **P0.5 API-Kompatibilität klären:** Bestehende Aufrufer und Antwortformate prüfen, insbesondere `/toggle?relay=0..7` und den Wechsel von `/savename` von Text auf JSON; nötige Migration dokumentieren.
 
-- EG: ein PCA9535 an `0x24`, acht Relais R16-R23 mit internen Indizes 0-7. Bereits vorhanden: AC-Dimmer an GPIO2, DY-HV8F-Sound an GPIO14/15, HTTP-Relais-/Sound-Trigger, Solar-/Uhrzeit-Timer, Außenlampen-Automatik, NTP, MQTT und Firmwareupdate per Web/OTA.
-- KG: 24 logische Relais, zwei Cover, 16 MCP23017-Eingänge, LED-/AC-Dimmer, Temperatur und ESP-NOW. Home/Edit nutzen Flash-Streaming; Live-Polling, Dimmerübertragung, Eingabeprüfung und Konfigurationsspeicherung wurden gegenüber EG erweitert.
-- Ziel: gemeinsame Funktionen und die verbesserte KG-Web-UI an EG anpassen, ohne EG-Funktionen, Geräteidentität oder gespeicherte Konfiguration zu verlieren. Zusätzliche KG-Hardware ist eine separate Entscheidung, keine Voraussetzung für die UI-Übernahme.
+## Abnahme
 
-## P0 - Umfang, Zuordnungen und Kompatibilität festlegen
-
-- [ ] **P0.1 Übernahmeumfang festlegen:** Zuerst gemeinsame UI-/Backend-Verbesserungen aus P1-P3 übernehmen. Für ESP-NOW, Cover, MCP23017, LED-Dimmer, Temperatur und MPR121 aus P4 jeweils entscheiden: übernehmen, später ergänzen oder bewusst weglassen. Nicht vorhandene Geräte dürfen keine bedienbaren UI-Elemente erhalten.
-- [ ] **P0.2 Relaiszuordnung zentral festhalten:** KG-Indizes 0-23 nicht direkt übernehmen. In EG interne Indizes 0-7, Beschriftung R16-R23 und Boardadresse `0x24` in Web-UI, HTTP-Triggern, Timern, MQTT und optionalen Cover-/Eingangsaktionen konsistent abbilden. Keine zusätzlichen Boards an `0x22`/`0x23` voraussetzen.
-- [ ] **P0.3 EG-Erweiterungen erhalten:** Home, Info, Time, HTTP, Sound, Update und MQTT samt bestehenden URLs weiter bereitstellen; Edit ergänzen, ESP-NOW nur bei Übernahme. SolarCalculator, zehn Solar-/Uhrzeit-Timer, je fünf Relais-/Sound-Trigger, 28 Tracks und Außenlampen-Automatik dürfen durch das KG-Seitenlayout nicht entfallen.
-- [ ] **P0.4 Persistenz und Identität sichern:** Vor einem Upload NVS-Konfiguration sichern. Namespace `WT32_EG`, Relaisnamen `relay_16` bis `relay_23`, AC-/Außenlampen-, Standort-, Timer-, Trigger- und MQTT-Schlüssel erhalten oder ausdrücklich migrieren. EG-Hostname, IP, MQTT-Basistopic und bestehende HA-Unique-IDs nicht durch KG-Werte ersetzen; keine Zugangsdaten kopieren.
-- [ ] **P0.5 API-Unterschiede entscheiden und dokumentieren:** EG schaltet mit `/toggle?relay=0..7`, KG mit `/toggle?r=0..23`; EG `/savename` antwortet bislang mit Text, KG mit JSON. Bestehende Aufrufer erhalten oder eine dokumentierte Migration vorsehen; JavaScript, Parameter, Antwortformat und Fehlerstatus anschließend gemeinsam umstellen.
-
-## P1 - Gemeinsame Web-UI übernehmen
-
-- [ ] **P1.1 Layout und Navigation übertragen:** KG-Header-/Footer-Konstanten, Navigation, Dark-Mode-CSS, Statusklassen, Karten und blaue Infoboxen übernehmen. Titel/Branding auf WT32_EG ändern und alle EG-Reiter einbinden; mobile Darstellung mit der größeren Reiterzahl prüfen.
-- [ ] **P1.2 Home/Edit speicherschonend rendern:** KG-Streaming mit `PROGMEM` und `sendContent_P()` samt Header-/Footer-Helfern übernehmen, dynamische Werte in kleinen Blöcken senden. HTTP/1.1 chunked genau einmal abschließen und HTTP/1.0 korrekt beenden; keine zusätzliche Dateisystempartition oder Frontend-Build einführen.
-- [ ] **P1.3 Escaping gemeinsam verwenden:** [html_utils.h](../WT32_KG/include/html_utils.h) übernehmen. Namen, Hostname, MQTT-Felder und EG-spezifische Timer-/Trigger-/Sound-Ausgaben kontextgerecht für HTML, Attribute und JSON escapen. Rohwerte in NVS unverändert erhalten; Sonderzeichen und UTF-8 testen.
-- [ ] **P1.4 Gebündelten Live-Status ergänzen:** `/home_state` mit acht EG-Relais implementieren und den KG-Vertrag gezielt anpassen. KG-JavaScript erwartet bisher 24 Relais, 16 Eingänge und zwei Cover; Antwortprüfung, Schleifen und DOM-IDs müssen zur gewählten EG-Ausstattung passen. AC-Dimmerstatus ergänzen, damit Änderungen durch MQTT/Außenlampen-Automatik im Browser sichtbar werden.
-- [ ] **P1.5 KG-Polling übernehmen:** Nur auf sichtbarer Home-Seite pollen, keine überlappenden Requests; nächste reguläre Abfrage 1 s nach Abschluss, Timeout 5 s, Fehler-Backoff 2/4/8 s. Nur tatsächlich geänderte sichtbare DOM-Werte aktualisieren; Fehler anzeigen statt Erfolg vorzutäuschen.
-- [ ] **P1.6 Relais-AJAX anpassen:** KG-Bedienung auf acht EG-Relais verdrahten. Den bisherigen optimistischen Buttonwechsel durch bestätigten Statusabgleich absichern; Änderungen durch HTTP-Trigger, Timer, MQTT und andere Browser müssen ebenfalls angezeigt werden.
-- [ ] **P1.7 AC-Dimmerübertragung übernehmen:** Sofortige Prozentanzeige, 250-ms-Debounce, abschließenden `change`-Wert, einen laufenden Request je Dimmer und Nachsenden des neuesten Werts übernehmen; Timeout, einmaligen Retry und sichtbare Fehler ergänzen. `/kronleuchter` bei `ajax=1` ohne HTML-Weiterleitung antworten lassen, Legacy-Weiterleitung erhalten. EG-PWM-Konfiguration und Außenlampen-Automatik nicht durch KG-Defaults ersetzen.
-- [ ] **P1.8 Edit-Reiter ergänzen:** Relaisnamen, HA-Typ und HA-Freigabe für R16-R23 sowie Name/HA-Freigabe des vorhandenen AC-Dimmers anbieten. Bisherige Bearbeitung auf Info konsistent verlagern oder anbinden. Außenlampenparameter und EG-spezifische Konfiguration weiter erreichbar halten; Save-Routen/DOM-IDs nicht nur optisch kopieren.
-- [ ] **P1.9 Info/MQTT aktualisieren:** KG-Netzwerk-/Systeminformationen, Verbindungsstatus, Neustartbestätigung und MQTT-/HA-Hinweise übernehmen; Ethernet-MAC und eine ggf. für ESP-NOW verwendete WiFi-MAC klar unterscheiden. Der KG-Button „Verbindung testen“ führt noch keinen echten Test aus: als Hinweis kennzeichnen oder separat implementieren.
-
-## P2 - Validierung, Speicherung und Home Assistant angleichen
-
-- [ ] **P2.1 Strikte Handlerprüfung übernehmen:** [index_validation.h](../WT32_KG/include/index_validation.h) übernehmen und für Relais 0-7, gewählte Geräteindizes, Dimmer 0-100 % und MQTT-Port 1-65535 verwenden. Fehlende, negative, zu große oder nichtnumerische Werte vor Zustandsänderungen zurückweisen; keine `toInt()`-Fehleingabe als Index 0 behandeln.
-- [ ] **P2.2 Save-Verträge vereinheitlichen:** Namensgrenze 1-30 Bytes serverseitig prüfen und im UI korrekt erklären; erlaubte HA-Typen/Freigaben prüfen. KG-JSON-Erfolg/-Fehler mit den EG-Aufrufern abstimmen. Bei Übertragung von KG-Feldgrenzen für Broker/Benutzer/Passwort bestehende EG-Werte nicht still abschneiden.
-- [ ] **P2.3 NVS-Schreiblogik anpassen:** KG-Muster „nur geänderte Werte schreiben“ übernehmen. Neue Relais-HA-Typen/-Freigaben mit kompatiblen Defaults laden; bestehende Namen und AC-/Außenlampeneinstellungen erhalten. Speicherung, unmittelbare UI-/MQTT-Aktualisierung und Wiederherstellung nach Neustart gemeinsam verdrahten.
-- [ ] **P2.4 HA-Konfiguration für Relais ergänzen:** Statt ausschließlich `switch` KG-HA-Typen und individuelle Freigaben für die acht EG-Relais unterstützen. Bei Deaktivierung oder Typwechsel alte retained Discovery-Konfiguration entfernen, neue Konfiguration senden und bestehende EG-Geräteidentität soweit kompatibel erhalten.
-- [ ] **P2.5 MQTT-Ausgaben angleichen:** KG-JSON-Escaping und gestaffelte Discovery-/State-Verarbeitung übernehmen, statt alle Nachrichten mit `delay()` am Stück zu senden. EG-Topics für R16-R23 und AC-Dimmer sowie Zustandsupdates aus Web, HTTP-Triggern, Solar-Timern und Außenlampen-Automatik erhalten; optionale KG-Geräte erst nach Backend-Integration veröffentlichen.
-- [ ] **P2.6 MQTT-Buildoption konsistent halten:** EG verwendet `MQTT_ENABLED`, KG einen ständig eingebauten Client mit Laufzeitfreigabe. Gewünschtes EG-Verhalten festlegen und Includes, globale Zustände, Handler, Navigation und Aufrufer entsprechend verdrahten; Builds mit und ohne MQTT prüfen.
-
-## P3 - Laufzeit, Netzwerk und Diagnose übernehmen
-
-- [ ] **P3.1 Ethernet-Start verbessern:** Aus [KG-network.cpp](../WT32_KG/src/network.cpp) die statische IP-Konfiguration unabhängig vom bereits vorhandenen Link und die begrenzte Wartezeit auf Link/IP übernehmen. Offline-Start und späteres Einstecken testen; WT32-Boarddefaults von `ETH.begin()` und Ethernet-exklusive Internetanbindung erhalten.
-- [ ] **P3.2 Loop-Integration durchführen:** Streaming/Polling, MQTT-Arbeitsschritte und optionale KG-Geräte so integrieren, dass `server.handleClient()` und `ArduinoOTA.handle()` weiter regelmäßig laufen. EG-Trigger-Abschaltung, Solar-/Uhrzeit-Timer, Außenlampen-Automatik und Soundbedienung parallel prüfen.
-- [ ] **P3.3 Diagnose übernehmen:** Reset-Grund beim Boot sowie freien Heap, größten freien Block und Minimalwerte aus KG ergänzen. Bei fehlenden Geräten oder ungültigen Aktionen explizite Fehler ausgeben; einen Firmwarebuild nicht als Hardware-Funktionsnachweis behandeln.
-- [ ] **P3.4 Buildkonfiguration abstimmen:** [platformio.ini](platformio.ini) für tatsächlich übernommene Bibliotheken/Quellen erweitern; EG-SolarCalculator und PCA9535-Bibliothek erhalten. KG-Backup-/Testquellen nicht versehentlich mitbauen; seriellen und OTA-Build mit EG-Konfiguration prüfen.
-
-## P4 - Zusätzliche KG-Funktionen, nur bei gewünschter Erweiterung
-
-Alle Punkte sind zunächst offene Umfangsentscheidungen. Bei Verzicht die jeweilige Nichtübernahme dokumentieren und zugehörige UI-/API-/MQTT-Aufrufer weglassen.
-
-- [ ] **P4.1 ESP-NOW-Gateway:** [espnow_gateway.h](../WT32_KG/src/espnow_gateway.h) und [espnow_gateway.cpp](../WT32_KG/src/espnow_gateway.cpp), Initialisierung, Timeoutprüfung sowie `/espnow`, `/pairing`, `/client` und `/remove_client` übernehmen. WiFi ausschließlich für ESP-NOW verwenden. Pairing, Clienttypen/-details und Online-Status testen; Clientliste ist derzeit nur im RAM und Pairing endet nicht automatisch. Vor Inbetriebnahme die in KG noch offenen Nachrichtenlängen-/Typprüfungen und Namens-/Terminierungsprüfungen lösen oder deren geprüfte spätere Umsetzung übernehmen.
-- [ ] **P4.2 Cover-Steuerung:** Benötigte Rollos und freie Relaispaare in EG festlegen; KG-Paare R00/R01 und R02/R03 existieren hier nicht. Zustandsstruktur, Richtungsverriegelung, OPEN/CLOSE/STOP/RESET, Positionsschätzung, Zielposition per MQTT, Abschalttimer und HA-Discovery zusammen übertragen. Fahrzeiten an reale EG-Antriebe anpassen; nächtliche Kalibrierung um 23:00 nur nach ausdrücklicher Entscheidung übernehmen. HTTP-/Solar-Trigger dürfen eine Cover-Verriegelung nicht umgehen.
-- [ ] **P4.3 MCP23017-Eingänge:** Hardware an `0x20`, GPIO39-IRQ, externen Pull-up und Eingangsbeschaltung für EG klären. KG-Interruptverarbeitung plus 20-ms-Nachlesen, Entprellung und Synchronisierung ohne Boot-Schaltaktion übernehmen. Eingangs-/Relaiszuordnung für EG neu festlegen, keine KG-Flur-/Küchenlogik ungeprüft verwenden; Home-Pinanzeige IN0 (A0) bis IN15 (B7), Edit, Statusroute und MQTT gemeinsam ergänzen.
-- [ ] **P4.4 LED-Dimmer:** Hardwarebedarf und freien PWM-GPIO festlegen. KG nutzt GPIO14, EG dort bereits den RX des DY-HV8F: Zuordnung nicht kopieren. Erst mit konfliktfreier Pin-/LEDC-Kanalplanung Backend, `/led`, Slider, Edit und HA-Light ergänzen.
-- [ ] **P4.5 Temperatur:** DS18B20-/OneWire-Hardware, GPIO und Sensorzuordnung festlegen; KG verwendet GPIO4. OneWire/DallasTemperature, Initialisierung, zyklische Messung, Home-Anzeige und MQTT-Sensoren übernehmen; fehlende Sensoren kontrolliert behandeln.
-- [ ] **P4.6 MPR121-Touch:** Nur bei tatsächlich gewünschter Hardware übernehmen. Die KG-Initialisierung/IRQ-Registrierung ist derzeit deaktiviert und die eigentliche Touch-Auswertung nicht aktiv; UI-Freigabe allein liefert keine Funktion. Initialisierung, Ereignisauswertung, Fehlerbehandlung, GPIO36-IRQ mit externem Pull-up und EG-Relaiszuordnung zuerst fertigstellen, danach UI-/HA-Freigabe anbinden.
-
-## P5 - Abnahme und Dokumentation
-
-- [ ] **P5.1 Hosttests portieren:** [KG-Hosttests](../WT32_KG/test/host/) für Streaming/HTTP-Framing, tatsächliche Handler-Ausgabe, Escaping, Namensgrenzen, emittiertes JavaScript, Polling, Dimmer-Endwerte und Save-Verhalten an acht EG-Relais/optionale Geräte anpassen. Parameter-/Antwortkompatibilität aus P0.5 gezielt testen. MCP-Tests nur bei Übernahme der Eingangslogik ergänzen; macOS-JavaScriptCore-Runner bei Bedarf anpassen.
-- [ ] **P5.2 Build-/Testaufbau prüfen:** EG mit `pio run -e wt32-eth01` und `pio run -e wt32-eth01-ota` bauen sowie passende Hosttests ausführen. EG hat bisher nur eine Test-README; KG-Unity-Testaufbau nicht ungeprüft kopieren, dort sind doppelte `setup()`-/`loop()`-Definitionen noch offen.
-- [ ] **P5.3 Browser-/API-Abnahme:** Desktop und Mobilgerät, alle erhaltenen/neuen Reiter, zwei gleichzeitige Browser, Tab-Wechsel, langsame/abgebrochene Requests und Fehlerantworten prüfen. Relaisstatus nach MQTT-/Timer-/HTTP-Aktion und Dimmer-Endwert nach schneller Sliderbedienung verifizieren; keine Request-Überlappung oder unbeabsichtigte Seitenneuladung.
-- [ ] **P5.4 EG-Regressionsprüfung an Hardware:** R16-R23, AC-Dimmer, 28 Sounds, Relais-/Sound-Trigger einschließlich automatischer Abschaltung, Solar-/Uhrzeit-Timer, Außenlampen-Automatik, Standort/NTP, MQTT/HA, Neustart sowie Webupdate/OTA testen. Gespeicherte Einstellungen vor/nach Firmwarewechsel und Neustart vergleichen; KG- und EG-Geräte müssen in HA unterscheidbar bleiben.
-- [ ] **P5.5 Optionale Geräte einzeln abnehmen:** Nur tatsächlich übernommene P4-Funktionen testen; insbesondere reale Cover-Fahrtrichtung/Endlagen, gegenseitige Relaisverriegelung und Stopps, entprellte Eingänge ohne Boot-Schaltung, ESP-NOW-Pairing/-Timeouts und GPIO-Konfliktfreiheit. Netzspannungsverdrahtung und Antriebsfreigabe fachgerecht prüfen lassen.
-- [ ] **P5.6 Reale Performance messen:** Antwortgröße/Ladezeit von Home/Edit, freien/minimalen Heap und größten freien Block auf dem EG-Gerät vor/nach Übernahme unter vergleichbaren Bedingungen messen. Parallel MQTT, Timer und Bedienung betreiben; Hosttests allein belegen weder ESP32-Heap noch Hardwarestabilität.
-- [ ] **P5.7 Dokumentation aktualisieren:** [README.md](README.md), [SETUP.md](SETUP.md) und [config.h.example](config.h.example) an übernommene Funktionen, Routen/Parameter, HA-Typen, Persistenz und reale Hardware anpassen. Den README-Widerspruch „Keine Dimmer“ gegenüber vorhandenem GPIO2-AC-Dimmer beseitigen; UI-Übernahmehinweise ergänzen und bewusst nicht übernommene KG-Funktionen nennen.
-
-Empfohlene Reihenfolge: P0 → gemeinsame UI/Backend-Arbeiten P1-P3 → gewählte Erweiterungen P4 → vollständige Abnahme P5. Tests zu jedem Umsetzungsschritt ergänzen und ausführen, nicht erst am Ende.
+- [ ] **P5.1 Tests ergänzen:** HTTP-Streaming/Framing, tatsächliche Handler und Save-Verträge, Escaping und API-Kompatibilität gezielt prüfen. Die vorhandenen Hosttests decken nur einen Teil ab.
+- [ ] **P5.2 Build-Reproduzierbarkeit prüfen:** Alle drei Umgebungen und Hosttests erneut ausführen; Herkunft und Verfügbarkeit der verwendeten PCA9535-Bibliothek klären.
+- [ ] **P5.3 Browser/API testen:** Desktop und Mobilgerät, alle EG-Reiter, zwei Browser, Tab-Wechsel, langsame/abgebrochene Requests und Fehlerantworten prüfen. Relaisstatus nach MQTT-, Timer- und HTTP-Aktionen sowie Dimmer-Endwerte verifizieren.
+- [ ] **P0.3 / P5.4 EG-Hardware prüfen:** Zunächst ohne kritische Lasten R16-R23, AC-Dimmer, 28 Sounds, Relais-/Sound-Trigger mit Abschaltung, Solar-/Uhrzeit-Timer, Außenlampen-Automatik, Standort/NTP, Neustart und Webupdate/OTA testen. Einstellungen vor/nach Firmwarewechsel und Neustart vergleichen.
+- [ ] **P5.4 MQTT/HA prüfen:** Brokerverbindung, Topics, retained Discovery und deren Löschung bei Typ-/Freigabewechsel, Reconnect und Publish-Fehler testen; KG und EG müssen in HA unterscheidbar bleiben. MQTT-Ausgaben erfolgen derzeit ohne gestaffelte Veröffentlichung.
+- [ ] **P5.4 Ethernet prüfen:** Offline-Start, späteres Einstecken, Linkwechsel und DHCP auf dem Gerät testen.
+- [ ] **P5.6 Performance messen:** Home/Edit-Antwortgröße und Ladezeit sowie freien/minimalen Heap und größten freien Block unter vergleichbaren Bedingungen messen; gleichzeitig MQTT, Timer und Bedienung betreiben.
+- [ ] **P5.7 Dokumentation aktualisieren:** [README.md](README.md), [SETUP.md](SETUP.md) und [config.h.example](config.h.example) auf Hardware, Funktionen, APIs, Persistenz und Buildvarianten abgleichen.

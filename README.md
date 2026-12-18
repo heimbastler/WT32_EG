@@ -7,10 +7,30 @@
 - ✅ 1x PCA9535 Relais Board (8 Relais: R16-R23)
 - ✅ Ethernet-Verbindung (LAN8720 PHY)
 - ✅ Web-Interface zur Relais-Steuerung
+- ✅ Home-Seite speicherschonend per HTTP-Chunk-Streaming
+- ✅ Gemeinsames HTML-/JSON-Escaping für Namen und Konfigurationsfelder
+- ✅ `/home_state` mit acht Relais und AC-Dimmerstatus
+- ✅ Sichtbarkeitsgesteuerte Live-Aktualisierung der Home-Seite
+- ✅ Relais-AJAX mit bestätigtem Serverstatus und Legacy-`/toggle`-Kompatibilität
+- ✅ AC-Dimmer-Debounce mit bestätigtem AJAX-Status
+- ✅ Edit-Reiter für R16-R23 und AC-Dimmer
+- ✅ Aktualisierte Info/MQTT-Systemansicht
+- ✅ P2-Validierung, HA-Relais-Typen und MQTT-On/Off-Buildoption
+- ✅ P3-Ethernet-Offline-Start, regelmäßiger Loop und Boot-/Heap-Diagnose
 - ✅ OTA Updates über Ethernet
 - ✅ Optional: MQTT für Home Assistant Integration
 - ❌ Keine Dimmer
 - ❌ Kein ESP-NOW Gateway
+
+### Web-UI-Übernahme aus WT32_KG
+
+Das gemeinsame Dark-Mode-Layout verwendet Header-/Footer-Konstanten im Flash,
+Statusfarben, Karten, blaue Infoboxen und auf schmalen Displays umbrechende
+Navigation. Home, Info, Time, HTTP, Sound und Update bleiben unter ihren bisherigen
+URLs erreichbar; MQTT erscheint weiterhin nur bei aktiviertem `MQTT_ENABLED`.
+Der Edit-Reiter folgt separat mit P1.8. Nicht übernommene KG-Geräte erhalten keine
+Bedienelemente. Die übrigen UI-/Backend-Schritte sind in [TODO.md](TODO.md) erfasst;
+Home/Edit-Streaming ist noch nicht umgesetzt.
 
 ---
 
@@ -259,16 +279,15 @@ pictures/WT32-Board1.jpg
 
 ### MQTT Discovery aktivieren
 
-1. In `src/config.h` MQTT aktivieren:
+1. Die Umgebung `wt32-eth01-mqtt` oder `wt32-eth01-ota` verwenden; beide kompilieren MQTT bereits ein. Brokerdaten in `src/config.h` konfigurieren:
 ```cpp
-#define MQTT_ENABLED
 #define MQTT_SERVER "192.168.178.XXX"  // IP von Home Assistant
 #define MQTT_PORT 1883
 #define MQTT_USER "your_user"          // Optional
 #define MQTT_PASSWORD "your_pass"      // Optional
 ```
 
-2. Projekt neu kompilieren und flashen
+2. Projekt neu kompilieren und flashen; MQTT auf der MQTT-Webseite aktivieren.
 
 3. In Home Assistant erscheinen automatisch:
    - 8 Switch-Entities: `switch.relay_16` bis `switch.relay_23`
@@ -310,7 +329,10 @@ wt32eg/ac_dimmer/brightness/set     # Helligkeit (0-100)
   pio run -e wt32-eth01 --target upload
   ```
 
-- **`wt32-eth01-ota`**: OTA-Upload über Ethernet
+- **`wt32-eth01-mqtt`**: USB-Build mit `MQTT_ENABLED`
+
+- **`wt32-eth01-ota`**: OTA-Upload über Ethernet mit `MQTT_ENABLED`. Die MQTT-Verbindung
+  wird weiterhin separat über die MQTT-Webseite aktiviert.
   ```bash
   # IP-Adresse in platformio.ini anpassen, dann:
   pio run -e wt32-eth01-ota --target upload

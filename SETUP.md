@@ -98,6 +98,8 @@ pio device monitor -e wt32-eth01
 
 #### Nachfolgende Updates via OTA
 
+Der OTA-Build enthält MQTT; die Verbindung wird separat auf der MQTT-Webseite aktiviert.
+
 ```bash
 # IP-Adresse in platformio.ini anpassen
 # Dann:
