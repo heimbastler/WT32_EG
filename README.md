@@ -45,6 +45,7 @@ cp config.h.example src/config.h
 # Bearbeite src/config.h und passe an:
 # - HOSTNAME (Standard: "wt32-eg")
 # - Ethernet IP (DHCP oder statisch)
+# - OTA_HOST und ein eigenes OTA_PASSWORD
 # - Optional: MQTT Einstellungen für Home Assistant
 ```
 
@@ -332,7 +333,8 @@ wt32eg/ac_dimmer/brightness/set     # Helligkeit (0-100)
 - **`wt32-eth01-mqtt`**: USB-Build mit `MQTT_ENABLED`
 
 - **`wt32-eth01-ota`**: OTA-Upload über Ethernet mit `MQTT_ENABLED`. Die MQTT-Verbindung
-  wird weiterhin separat über die MQTT-Webseite aktiviert.
+  wird weiterhin separat über die MQTT-Webseite aktiviert. Ziel-IP und OTA-Passwort
+  stammen aus der nicht versionierten `src/config.h`.
   ```bash
   # IP-Adresse in platformio.ini anpassen, dann:
   pio run -e wt32-eth01-ota --target upload

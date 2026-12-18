@@ -35,7 +35,8 @@
 // ======================================================
 // OTA UPDATE PASSWORT
 // ======================================================
-#define OTA_PASSWORD "WT32_SecureOTA_2024"
+#define OTA_HOST "192.168.1.100"  // IP des WT32-ETH01 für OTA-Uploads
+#define OTA_PASSWORD "CHANGE_ME_TO_A_UNIQUE_RANDOM_PASSWORD"
 
 // ======================================================
 // MQTT KONFIGURATION (optional für Home Assistant)

@@ -17,6 +17,12 @@ cp config.h.example src/config.h
 
 Öffne `src/config.h` und passe folgende Einstellungen an:
 
+#### OTA-Zugangsdaten
+
+Setze `OTA_HOST` auf die aktuelle IP des WT32-ETH01 und ersetze `OTA_PASSWORD`
+durch ein eigenes, starkes Passwort. Beide Werte werden beim OTA-Build aus
+`src/config.h` gelesen; sie gehören nicht in `platformio.ini`.
+
 #### Hostname
 ```cpp
 #define HOSTNAME "wt32-eg"  // Ändere nach Bedarf
